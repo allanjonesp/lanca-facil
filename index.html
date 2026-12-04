@@ -425,6 +425,8 @@ function mergeStores(r, l) {
   return { ...r, tx: [...byId.values()], accounts: uni(r.accounts, l.accounts), recurring: uni(r.recurring, l.recurring), caixinhas: uni2(r.caixinhas, l.caixinhas), cxmov: uni2(r.cxmov, l.cxmov), reflex: uni2(r.reflex, l.reflex), roundup: l.roundup || r.roundup, budgets: { ...(r.budgets || {}), ...(l.budgets || {}) }, reserve: l.reserve || r.reserve || 0, lastBackup: Math.max(r.lastBackup || 0, l.lastBackup || 0), ai: (l.ai && l.ai.url) ? l.ai : r.ai, del: [...del].slice(-500), example: false };
 }
 function cloudSave() { writeCache(true); setSync("Salvando…"); clearTimeout(pushT); pushT = setTimeout(cloudPush, 1200); }
+let pushOk = false;
+function cloudOk() { return pushOk; }
 async function cloudPush() {
   if (!sb || !user || !store) { setSync("Sem conexão: salvo neste aparelho"); return; }
   if (pushing) { dirty = true; return; }
@@ -446,8 +448,8 @@ async function cloudPush() {
         if (data) { store = mergeStores(data.conteudo, store); norm(); remoteVer = data.versao; dirty = true; if (mode === "app") render(); }
       }
     } while (dirty);
-    writeCache(false); setSync("Sincronizado");
-  } catch (e) { writeCache(true); setSync("Sem conexão: salvo neste aparelho"); }
+    writeCache(false); setSync("Sincronizado"); pushOk = true;
+  } catch (e) { pushOk = false; writeCache(true); setSync("Sem conexão: salvo neste aparelho"); }
   pushing = false;
 }
 async function cloudPull() {
@@ -584,6 +586,18 @@ async function cloudSubmit(id) {
     busy(true); store = old; norm(); if (store.example) { /* mantém exemplos só se o usuário nunca lançou */ }
     remoteVer = null; await cloudPush();
     if (remoteVer != null) { try { localStorage.removeItem(KEY1); localStorage.removeItem(KEY2); localStorage.removeItem(FAILK); } catch (_) {} flash = ""; openApp(); }
+    else { busy(false); setE("Não consegui enviar agora. Confira a internet e tente de novo."); }
+    return true;
+  }
+  if (id === "legacyMerge") {
+    const lg = findLegacy(); let old = null;
+    try {
+      if (lg.k2) { const raw = JSON.parse(localStorage.getItem(KEY2)); const k = await deriveKey(val("m-pw"), unb64(raw.salt)); old = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(raw.iv) }, k, unb64(raw.ct)))); }
+      else old = lg.k1;
+    } catch (_) { return setE("Senha incorreta. É a senha que você usava antes neste aparelho."), true; }
+    if (old && old.example) old.tx = [], old.accounts = [];
+    busy(true); pushOk = false; store = mergeStores(store, old); norm(); await cloudPush();
+    if (cloudOk()) { try { localStorage.removeItem(KEY1); localStorage.removeItem(KEY2); localStorage.removeItem(FAILK); } catch (_) {} flash = "Dados antigos juntados à sua conta."; render(); }
     else { busy(false); setE("Não consegui enviar agora. Confira a internet e tente de novo."); }
     return true;
   }
@@ -1186,8 +1200,13 @@ function impView() {
     <button class="save" id="doImp" style="height:46px"${fresh.length ? "" : " disabled"}>Importar ${fresh.length} lançamentos</button>`;
 }
 
+function legacyCard() {
+  if (!CLOUD) return ""; const lg = findLegacy(); if (!lg.found) return "";
+  return `<section class="card more"><h2>Dados antigos deste aparelho</h2><div class="muted">Encontrei lançamentos do app anterior neste aparelho. Dá para juntar com os da sua conta, sem apagar nada que já está nela.</div>
+    <form id="legacyMerge" class="more" novalidate>${lg.k2 ? pwField("m-pw", "Senha que você usava antes neste aparelho", "current-password") : ""}<div class="err" id="gerr">${esc(flash)}</div><button class="save" type="submit" id="gbtn">Trazer para a minha conta</button></form></section>`;
+}
 function viewAjustes() {
-  return `${CLOUD ? cloudSecurity() : `<section class="card more"><h2>Segurança</h2>
+  return `${legacyCard()}${CLOUD ? cloudSecurity() : `<section class="card more"><h2>Segurança</h2>
       ${key ? `<div class="muted">O app bloqueia sozinho depois de 5 minutos sem uso, ou 1 minuto depois de você sair dele.</div>
       <button class="ghost" data-act="lock">Bloquear agora</button>
       <form id="chgpw" class="more" novalidate>
