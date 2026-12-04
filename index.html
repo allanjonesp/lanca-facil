@@ -188,6 +188,7 @@ input[type=file] { padding: 10px; font-size: 14px; }
 .toggle { border: 1px solid var(--line); background: var(--bg); border-radius: 12px; padding: 10px; font-weight: 600; text-align: left; }
 .toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .info { background: var(--in-soft); color: var(--in); border-radius: 12px; padding: 9px 12px; font-size: 14px; }
+.aitxt { font-size: 14.5px; line-height: 1.55; }
 .tabs button { font-size: 12.5px; padding: 9px 0; }
 .tabs { grid-template-columns: repeat(5, 1fr); gap: 2px; }
 </style>
@@ -241,9 +242,9 @@ const MAP = [[/alug|condom|luz|energia|água|agua|internet|iptu/, "Moradia"], [/
 const classify = s => { s = (s || "").toLowerCase(); const h = MAP.find(m => m[0].test(s)); return h ? h[1] : null; };
 const incomeCat = s => /sal[aá]rio/i.test(s) ? "Salário" : /venda|vendi/i.test(s) ? "Vendas" : "Outros";
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let imp = null, pendingBk = null;
+let imp = null, pendingBk = null, aiChat = [], aiBusy = false, aiErr = "", aiConfirm = false;
 
-function norm() { store.budgets = store.budgets || {}; store.recurring = store.recurring || []; store.lastBackup = store.lastBackup || 0; store.reserve = store.reserve || 0; }
+function norm() { store.budgets = store.budgets || {}; store.recurring = store.recurring || []; store.lastBackup = store.lastBackup || 0; store.reserve = store.reserve || 0; store.ai = store.ai || { url: "", code: "" }; }
 const daysIn = (y, m) => new Date(y, m, 0).getDate();
 function applyRecurring() {
   let changed = false; const now = today(), cur = now.slice(0, 7);
@@ -315,6 +316,59 @@ function impRows() {
     out.push({ date, type, desc, cents: Math.abs(v), cat: type === "out" ? (classify(desc) || "Outros") : incomeCat(desc) });
   }
   return out;
+}
+
+/* ---------- assistente Claude (via servidor intermediário) ---------- */
+const aiReady = () => !!(store && store.ai && store.ai.url && store.ai.code);
+function aiUrl() { let u = (store.ai.url || "").trim().replace(/\/+$/, ""); if (!/\/api\/claude$/.test(u)) u += "/api/claude"; return u; }
+async function callAI(payload) {
+  let r; try { r = await fetch(aiUrl(), { method: "POST", headers: { "content-type": "application/json", "x-access-code": store.ai.code }, body: JSON.stringify(payload) }); }
+  catch (_) { throw new Error("Sem conexão com o servidor. Confira a internet e o endereço em Ajustes."); }
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.erro || "Falha na conexão com o servidor."); return j;
+}
+function buildSummary(c, prev) {
+  const L = [], rate = c.inc > 0 ? c.bal / c.inc : null;
+  L.push(`Resumo de ${monthLabel(ym)}`);
+  L.push(`Receitas: ${brl(c.inc)}`, `Despesas: ${brl(c.out)} (fixas: ${brl(c.fixed)}${c.inc > 0 ? ", " + pct(c.fixed / c.inc) + " da renda" : ""})`, `Saldo: ${c.bal < 0 ? "-" : ""}${brl(Math.abs(c.bal))}${rate !== null ? " | taxa de poupança: " + pct(rate) : ""}`);
+  const cats = Object.entries(c.byCat).sort((a, b) => b[1] - a[1]);
+  L.push("Despesas por categoria:" + (cats.length ? "" : " nenhuma"));
+  cats.forEach(([k, v]) => L.push(`- ${k}: ${brl(v)}${c.inc > 0 ? " (" + pct(v / c.inc) + " da renda)" : ""}`));
+  if (prev.tx.length) {
+    L.push(`Mês anterior: receitas ${brl(prev.inc)}, despesas ${brl(prev.out)}`);
+    const ks = new Set([...Object.keys(c.byCat), ...Object.keys(prev.byCat)]);
+    [...ks].forEach(k => { const d = (c.byCat[k] || 0) - (prev.byCat[k] || 0); if (d) L.push(`- variação em ${k}: ${d > 0 ? "+" : "-"}${brl(Math.abs(d))}`); });
+  }
+  const bs = Object.entries(store.budgets).filter(([k, v]) => v > 0);
+  if (bs.length) { L.push("Orçamentos (gasto/limite):"); bs.forEach(([k, l]) => L.push(`- ${k}: ${brl(c.byCat[k] || 0)} / ${brl(l)}`)); }
+  L.push(`Reserva de emergência informada: ${store.reserve > 0 ? brl(store.reserve) : "não informada"}`);
+  const srcs = new Set(c.tx.filter(t => t.type === "in").map(t => (t.desc || t.cat).toLowerCase()));
+  L.push(`Fontes de renda no mês: ${srcs.size}`);
+  return L.join("\n");
+}
+const mdLite = t => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/^#{1,4}\s*(.+)$/gm, "<b>$1</b>").replace(/\n/g, "<br>");
+function aiCard(c, prev) {
+  const sum = buildSummary(c, prev);
+  const lastA = [...aiChat].reverse().find(m => m.role === "assistant"), answer = lastA ? lastA.content : "";
+  let body = "";
+  if (!aiReady()) body = `<div class="muted">Para ter o Claude analisando o seu mês dentro do app, configure o servidor em Ajustes. Enquanto isso, você pode copiar o resumo e colar no assistente do projeto.</div>`;
+  else if (aiBusy) body = `<div class="muted">Analisando…</div>`;
+  else body = `${aiErr ? `<div class="err">${esc(aiErr)}</div>` : ""}${answer ? `<div class="aitxt">${mdLite(answer)}</div>
+      <form id="aiFollow" class="inline" novalidate><label style="margin:0">Pergunte mais<input id="ai-q" maxlength="300" placeholder="Ex.: o que cortar primeiro?" autocomplete="off"></label><button class="ghost" type="submit" style="align-self:end;height:46px">Enviar</button></form>
+      <div class="muted">A pergunta vai junto com o resumo já mostrado. Evite escrever dados pessoais.</div>` : ""}
+      <button class="save" id="aiStart" style="height:46px">${answer ? "Analisar de novo" : "Analisar meu mês com o Claude"}</button>`;
+  return `<section class="card"><h2>Assistente Claude</h2>${body}<button class="ghost" id="copySum">Copiar resumo do mês</button><div id="summsg" class="muted"></div>
+    <div class="muted">Só os totais abaixo são enviados, sem a descrição dos lançamentos. Orientação geral, não é recomendação individual.</div></section>`;
+}
+function aiConfirmModal(c, prev) {
+  $("modal").innerHTML = `<div class="scrim" id="scrim"><div class="sheet"><h2>O que será enviado</h2>
+    <div class="muted">O texto abaixo sai do seu aparelho, vai ao seu servidor e de lá ao Claude para a análise. Não há descrição de lançamentos.</div>
+    <pre style="white-space:pre-wrap;font-family:var(--font-mono);font-size:12px;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px;margin:0">${esc(buildSummary(c, prev))}</pre>
+    <button class="save" id="aiSend">Enviar para análise</button><button class="ghost" id="aiCancel">Cancelar</button></div></div>`;
+}
+function resizeImage(file) {
+  return new Promise((res, rej) => { const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => { const k = Math.min(1, 1400 / Math.max(img.width, img.height)), cv = document.createElement("canvas"); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k); cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height); URL.revokeObjectURL(u); res(cv.toDataURL("image/jpeg", .82).split(",")[1]); };
+    img.onerror = rej; img.src = u; });
 }
 
 /* ---------- dados de exemplo ---------- */
@@ -511,7 +565,7 @@ function viewDicas(c, prev) {
   } else reserveTxt = "Lance as despesas do mês para calcular a sua reserva de referência (3 a 6 meses de gastos essenciais).";
   const st1 = hasDebt ? `<span class="chip att">Há parcelas lançadas</span>` : `<span class="chip ok">Sem dívidas lançadas</span>`;
   const st2 = ess > 0 && reserve < ess * 6 ? `<span class="chip att">Em construção</span>` : `<span class="chip ok">${ess > 0 ? "Referência atingida" : "Sem dados"}</span>`;
-  return `<section class="card"><h2>Onde melhorar</h2>
+  return `${aiCard(c, prev)}<section class="card"><h2>Onde melhorar</h2>
       ${tips.length ? tips.map(t => `<div class="tip"><div class="row"><h3>${esc(t.title)}</h3><span class="gain num">~${brl(t.gain)}/mês</span></div><div class="calc">${esc(t.calcTxt)}</div><div class="step"><b>Primeiro passo:</b> ${esc(t.step)}</div></div>`).join("") : `<div class="empty">Lance receitas e despesas deste mês para ver sugestões.</div>`}
       <div class="muted">Ordenadas pelo efeito em reais por mês. Os valores marcados como estimativa dependem de você conseguir o corte indicado.</div></section>
     <section class="card"><h2>Para onde vai a sobra</h2>
@@ -578,6 +632,13 @@ function viewAjustes() {
       <div class="err" id="gerr">${esc(flash)}</div>
       <div class="disc"><b>O que a senha protege:</b> os seus lançamentos ficam criptografados neste aparelho. Quem pegar o seu celular não consegue ler sem a senha.<br><b>O que ela não faz:</b> o endereço do app é aberto, então qualquer pessoa pode abrir a tela de senha, mas sem ver seus dados, que não saem do seu aparelho. Para controlar quem pode usar o app, como em um produto com assinantes, será preciso login em servidor.</div>
     </section>
+    <section class="card more"><h2>Assistente Claude</h2>
+      <div class="muted">Conecte o seu servidor para ter análises do Claude e leitura de foto de nota. Veja o passo a passo no arquivo SERVIDOR.md do repositório. O código fica guardado criptografado neste aparelho.</div>
+      <form id="aiCfg" class="more" novalidate>
+        <label>Endereço do servidor<input id="ai-url" inputmode="url" autocapitalize="off" placeholder="https://seu-site.netlify.app" value="${esc(store.ai.url)}"></label>
+        <label>Código de acesso<input id="ai-code" type="password" autocomplete="off" value="${esc(store.ai.code)}"></label>
+        <button class="ghost" type="submit">Salvar conexão</button>
+      </form></section>
     <section class="card more"><h2>Importar extrato (CSV)</h2>
       <div class="muted">Baixe o extrato do banco em CSV e escolha o arquivo aqui. A leitura acontece no seu aparelho, nada é enviado.</div>
       <input type="file" id="csvfile" accept=".csv,.txt,text/csv,text/plain">
@@ -624,11 +685,12 @@ function openSheet(type, pre = {}) {
   <div class="scrim" id="scrim"><form class="sheet" id="form" novalidate>
     <h2>${isOut ? "Nova despesa" : "Nova receita"}</h2>
     ${SR ? `<div class="mic"><button type="button" class="ghost" id="mic">Falar o lançamento</button></div><div class="muted" id="micmsg">Ex.: "gastei 45 reais no mercado". O reconhecimento de voz do navegador pode enviar o áudio ao serviço do fabricante.</div>` : ""}
+    ${isOut && aiReady() ? `<div class="mic"><button type="button" class="ghost" id="photoBtn">Foto da nota fiscal</button><input type="file" id="photo" accept="image/*" capture="environment" hidden></div><div class="muted" id="photomsg"></div>` : ""}
     <label>Valor (R$)<input class="amount" id="f-val" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${esc(pre.val || "")}"></label>
     <label>Descrição<input id="f-desc" placeholder="${isOut ? "Ex.: Mercado, Aluguel" : "Ex.: Salário, Venda"}" autocomplete="off" value="${esc(pre.desc || "")}"></label>
     <div class="two">
       <label>Categoria<select id="f-cat">${cats.map(c => `<option${c === pre.cat ? " selected" : ""}>${c}</option>`).join("")}</select></label>
-      <label>Data<input type="date" id="f-date" value="${today()}"></label>
+      <label>Data<input type="date" id="f-date" value="${/^\d{4}-\d{2}-\d{2}$/.test(pre.date || "") ? pre.date : today()}"></label>
     </div>
     ${isOut ? `<div><div class="muted" style="margin-bottom:4px">Esta despesa é</div><div class="seg"><button type="button" id="b-var" aria-pressed="${!fixed}">Variável</button><button type="button" id="b-fix" aria-pressed="${fixed}">Fixa</button></div></div>` : ""}
     <button type="button" class="toggle" id="b-rep" aria-pressed="${repeat}">Repetir todo mês neste dia</button>
@@ -651,6 +713,21 @@ function openSheet(type, pre = {}) {
       rec.start();
     } catch (_) { $("micmsg").textContent = "Este navegador não conseguiu iniciar o microfone."; }
   };
+  if (isOut && aiReady()) {
+    $("photoBtn").onclick = () => $("photo").click();
+    $("photo").onchange = async ev => {
+      const f = ev.target.files[0]; if (!f) return; let data;
+      try { data = await resizeImage(f); } catch (_) { $("photomsg").textContent = "Não consegui abrir essa imagem."; return; }
+      $("photomsg").innerHTML = `A foto será enviada ao seu servidor e ao Claude para ler o total e a data. Ela pode ter CPF e outros dados; não é guardada no app. <button type="button" class="link" id="sendPhoto">Enviar foto</button>`;
+      $("sendPhoto").onclick = async () => {
+        $("photomsg").textContent = "Lendo a nota…";
+        try { const j = await callAI({ mode: "nota", image: { media_type: "image/jpeg", data } }); const n = j.nota || {};
+          openSheet("out", { val: n.total_centavos ? (n.total_centavos / 100).toFixed(2).replace(".", ",") : "", desc: n.estabelecimento || "", cat: CATS.includes(n.categoria) ? n.categoria : (classify(n.estabelecimento) || "Outros"), date: n.data, repeat });
+          const m = $("photomsg"); if (m) m.textContent = "Confira os dados lidos antes de salvar." + (n.confianca === "baixa" ? " A leitura teve baixa confiança." : "");
+        } catch (err) { $("photomsg").textContent = err.message; }
+      };
+    };
+  }
   $("cancel").onclick = () => { $("modal").innerHTML = ""; };
   $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
   $("form").addEventListener("submit", e => {
@@ -679,7 +756,7 @@ function parseMoney(s) {
 /* ---------- bloqueio ---------- */
 function lock() {
   if (mode !== "app" || !key) return;
-  key = null; store = null; salt = null; flash = ""; armed = null; tab = "resumo";
+  key = null; store = null; salt = null; flash = ""; armed = null; tab = "resumo"; aiChat = []; aiErr = "";
   $("modal").innerHTML = ""; mode = "lock"; render();
 }
 function startIdle() { clearTimeout(idleT); if (mode === "app" && key) idleT = setTimeout(lock, 5 * 60 * 1000); }
@@ -732,6 +809,11 @@ document.addEventListener("submit", async e => {
     flash = "Senha trocada. Use a nova senha na próxima vez."; render();
   } else if (id === "reserveForm") {
     store.reserve = parseMoney($("r-val").value); save(); render();
+  } else if (id === "aiCfg") {
+    store.ai = { url: $("ai-url").value.trim(), code: $("ai-code").value }; save(); flash = "Conexão salva."; render();
+  } else if (id === "aiFollow") {
+    const q = $("ai-q").value.trim(); if (!q) return;
+    aiChat.push({ role: "user", content: q }); runAI();
   } else if (id === "budgetForm") {
     CATS.forEach((k, i) => { const v = parseMoney($("b-" + i).value); if (v > 0) store.budgets[k] = v; else delete store.budgets[k]; });
     save(); flash = "Orçamento salvo. Veja o andamento na aba Resumo."; render();
@@ -765,6 +847,13 @@ document.addEventListener("click", e => {
     else armed = t.dataset.delrec;
     render();
   }
+  else if (t.id === "aiStart") { aiConfirm = true; aiConfirmModal(calc(ym), calc(shift(ym, -1))); }
+  else if (t.id === "aiCancel") { $("modal").innerHTML = ""; }
+  else if (t.id === "aiSend") { $("modal").innerHTML = ""; aiChat = [{ role: "user", content: buildSummary(calc(ym), calc(shift(ym, -1))) + "\n\nFaça a análise do mês e dê dicas." }]; runAI(); }
+  else if (t.id === "copySum") {
+    const txt = buildSummary(calc(ym), calc(shift(ym, -1))) + "\n\nAnalise o meu mês e dê dicas.", msg = $("summsg");
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => { msg.textContent = "Resumo copiado. Cole no assistente do projeto."; }).catch(() => { msg.innerHTML = `Não foi possível copiar sozinho. Selecione e copie:<textarea readonly>${esc(txt)}</textarea>`; msg.querySelector("textarea").select(); });
+  }
   else if (t.id === "bkNow") { backupFile().then(() => render()); }
   else if (t.id === "doImp") {
     const rows = impRows(), exist = new Set(store.tx.map(x => [x.date, x.cents, x.type, (x.desc || "").toLowerCase()].join("|")));
@@ -793,6 +882,12 @@ document.addEventListener("click", e => {
 $("addOut").onclick = () => openSheet("out");
 $("addIn").onclick = () => openSheet("in");
 
+async function runAI() {
+  aiBusy = true; aiErr = ""; render();
+  try { const j = await callAI({ mode: "analise", messages: aiChat }); aiChat.push({ role: "assistant", content: j.texto || "" }); }
+  catch (e) { aiErr = e.message; if (aiChat.length === 1) aiChat = []; else if (aiChat.length && aiChat[aiChat.length - 1].role === "user") aiChat.pop(); }
+  aiBusy = false; render();
+}
 /* ---------- backup em arquivo e restauração ---------- */
 async function backupFile() {
   store.lastBackup = Date.now(); await seal();
