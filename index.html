@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="pt-BR"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lança Fácil</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="theme-color" content="#0e6b52">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Lança Fácil">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+html{color-scheme:light dark} body{margin:0}
+
+/* Layout: coluna única de celular, resumo no topo, lista do mês, botão fixo "Lançar" embaixo que abre uma folha de lançamento. */
+:root {
+  --bg: #f2f5f3;
+  --surface: #ffffff;
+  --ink: #15211d;
+  --muted: #5d6e67;
+  --line: #dbe3df;
+  --in: #0e6b52;
+  --in-soft: #dcf0e8;
+  --out: #b23b2b;
+  --out-soft: #f8e1dc;
+  --warn: #8a5a00;
+  --warn-soft: #fbefd0;
+  --accent: #0e6b52;
+  --on-accent: #ffffff;
+  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1613; --surface: #17211d; --ink: #e8efec; --muted: #93a59d; --line: #28362f;
+    --in: #4fd1a5; --in-soft: #123a2d; --out: #ff8f7d; --out-soft: #43201b;
+    --warn: #f2c25b; --warn-soft: #3a2e0f; --accent: #4fd1a5; --on-accent: #08201a; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1613; --surface: #17211d; --ink: #e8efec; --muted: #93a59d; --line: #28362f;
+  --in: #4fd1a5; --in-soft: #123a2d; --out: #ff8f7d; --out-soft: #43201b;
+  --warn: #f2c25b; --warn-soft: #3a2e0f; --accent: #4fd1a5; --on-accent: #08201a; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.45;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 12px 110px;
+}
+.wrap { max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+h1, h2 { font-family: var(--font-display); margin: 0; text-wrap: balance; }
+.num { font-family: var(--font-display); font-variant-numeric: tabular-nums; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.top h1 { font-size: 20px; }
+.month { display: flex; align-items: center; gap: 4px; }
+.month button { width: 40px; height: 40px; border: 1px solid var(--line); background: var(--surface); border-radius: 10px; font-size: 18px; }
+.month span { min-width: 112px; text-align: center; font-weight: 600; text-transform: capitalize; }
+
+.banner { background: var(--warn-soft); color: var(--warn); border-radius: 10px; padding: 10px 12px; font-size: 13px; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.banner button { border: 1px solid currentColor; background: transparent; border-radius: 8px; padding: 6px 10px; font-weight: 600; white-space: nowrap; }
+
+.balance { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+.balance .label { color: var(--muted); font-size: 13px; }
+.balance .big { font-size: 36px; font-weight: 700; line-height: 1.1; }
+.neg { color: var(--out); } .pos { color: var(--in); }
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.split div { min-width: 0; }
+.split .v { font-size: 18px; font-weight: 600; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.stats .v { font-size: 17px; font-weight: 600; }
+
+section.card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+section.card h2 { font-size: 16px; }
+.cat { display: grid; gap: 4px; }
+.cat .row { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+.cat .row b { font-weight: 600; }
+.bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--out); border-radius: 4px; }
+.muted { color: var(--muted); font-size: 13px; }
+.alert { background: var(--warn-soft); color: var(--warn); border-radius: 10px; padding: 9px 12px; font-size: 14px; }
+.alert.bad { background: var(--out-soft); color: var(--out); }
+.cmp { display: grid; gap: 6px; font-size: 14px; }
+
+.list { display: flex; flex-direction: column; }
+.item { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 12px 0; border-top: 1px solid var(--line); align-items: center; }
+.item:first-child { border-top: 0; }
+.item .d { font-weight: 500; overflow-wrap: anywhere; }
+.item .m { color: var(--muted); font-size: 12.5px; }
+.item .a { font-weight: 600; text-align: right; }
+.item .del { grid-column: 1 / -1; justify-self: end; border: 1px solid var(--line); background: transparent; border-radius: 8px; padding: 4px 10px; font-size: 13px; color: var(--muted); }
+.item .del.sure { color: var(--out); border-color: var(--out); font-weight: 600; }
+.tag { display: inline-block; padding: 0 6px; border-radius: 6px; background: var(--line); font-size: 11px; margin-left: 4px; }
+.empty { color: var(--muted); padding: 8px 0; }
+
+.bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px max(16px, env(safe-area-inset-left, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)); background: linear-gradient(transparent, var(--bg) 40%); pointer-events: none; z-index: 5; }
+.bottom .inner { max-width: 480px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; pointer-events: auto; }
+.fab { height: 52px; border: 0; border-radius: 14px; font-weight: 600; font-size: 16px; box-shadow: 0 4px 14px rgb(0 0 0 / .18); }
+.fab.out { background: var(--out); color: #fff; }
+.fab.in { background: var(--in); color: var(--on-accent); }
+
+.scrim { position: fixed; inset: 0; background: rgb(0 0 0 / .45); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
+.sheet { background: var(--surface); width: 100%; max-width: 480px; border-radius: 20px 20px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom, 0px)); max-height: 92%; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.sheet h2 { font-size: 18px; }
+label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+input, select { font: inherit; font-size: 16px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; width: 100%; min-width: 0; }
+input.amount { font-family: var(--font-display); font-size: 28px; font-weight: 700; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.seg button { border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 10px; font-weight: 600; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.save { height: 50px; border: 0; border-radius: 12px; background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 16px; }
+.ghost { border: 1px solid var(--line); background: transparent; border-radius: 10px; padding: 10px; }
+.err { color: var(--out); font-size: 13px; min-height: 1em; }
+.more { display: grid; gap: 8px; }
+textarea { font: inherit; width: 100%; min-height: 70px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+@media (prefers-reduced-motion: no-preference) { .sheet { animation: up .18s ease-out; } @keyframes up { from { transform: translateY(24px); opacity: .6; } } }
+</style>
+
+</head><body>
+<div class="wrap" id="app"></div>
+<div class="bottom"><div class="inner">
+  <button class="fab out" id="addOut">− Despesa</button>
+  <button class="fab in" id="addIn">+ Receita</button>
+</div></div>
+<div id="modal"></div>
+
+<script>
+const CATS = ["Moradia","Alimentação","Transporte","Saúde","Educação","Lazer","Assinaturas","Dívidas e parcelas","Compras","Outros"];
+const INCOME_CATS = ["Salário","Renda extra","Vendas","Outros"];
+const KEY = "lancafacil.v1";
+const brl = c => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const pct = x => (x * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + "%";
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const today = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const fmtDate = iso => iso.split("-").reverse().join("/");
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+let store = { tx: [], example: false };
+let ym = today().slice(0, 7);
+let armed = null; // id aguardando confirmação de apagar
+
+function load() {
+  try { const raw = localStorage.getItem(KEY); if (raw) { store = JSON.parse(raw); return; } } catch (e) {}
+  seed();
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {} }
+function seed() {
+  const m = today().slice(0, 7), p = shift(m, -1);
+  const t = (mm, d, type, cat, desc, v, fixed) => ({ id: uid(), date: `${mm}-${d}`, type, cat, desc, cents: v, fixed, ex: true });
+  store = { example: true, tx: [
+    t(m, "05", "in", "Salário", "Salário", 450000),
+    t(m, "10", "out", "Moradia", "Aluguel", 120000, true),
+    t(m, "12", "out", "Alimentação", "Supermercado", 68000, false),
+    t(m, "14", "out", "Transporte", "Combustível", 24000, false),
+    t(m, "15", "out", "Assinaturas", "Streaming", 3990, true),
+    t(m, "18", "out", "Lazer", "Restaurante", 9500, false),
+    t(p, "05", "in", "Salário", "Salário", 450000),
+    t(p, "10", "out", "Moradia", "Aluguel", 120000, true),
+    t(p, "12", "out", "Alimentação", "Supermercado", 59000, false),
+    t(p, "14", "out", "Transporte", "Combustível", 21000, false),
+    t(p, "15", "out", "Assinaturas", "Streaming", 3990, true),
+    t(p, "20", "out", "Lazer", "Cinema", 6000, false)
+  ] };
+}
+function shift(ymStr, n) { const [y, m] = ymStr.split("-").map(Number); const d = new Date(y, m - 1 + n, 1); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); }
+function monthLabel(s) { const [y, m] = s.split("-").map(Number); return new Date(y, m - 1, 1).toLocaleDateString("pt-BR", { month: "long", year: "numeric" }); }
+
+function calc(month) {
+  const tx = store.tx.filter(t => t.date.startsWith(month));
+  let inc = 0, out = 0, fixed = 0; const byCat = {};
+  for (const t of tx) {
+    if (t.type === "in") inc += t.cents;
+    else { out += t.cents; if (t.fixed) fixed += t.cents; byCat[t.cat] = (byCat[t.cat] || 0) + t.cents; }
+  }
+  return { tx, inc, out, fixed, bal: inc - out, byCat };
+}
+
+function render() {
+  const c = calc(ym), prev = calc(shift(ym, -1));
+  const rate = c.inc > 0 ? c.bal / c.inc : null;
+  const fixedShare = c.inc > 0 ? c.fixed / c.inc : null;
+  const top = Object.entries(c.byCat).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const maxTop = top.length ? top[0][1] : 1;
+
+  // comparação com mês anterior (só despesas por categoria)
+  let cmp = "";
+  if (prev.tx.length && c.tx.length) {
+    const cats = new Set([...Object.keys(c.byCat), ...Object.keys(prev.byCat)]);
+    const diffs = [...cats].map(k => [k, (c.byCat[k] || 0) - (prev.byCat[k] || 0)]).filter(d => d[1] !== 0);
+    diffs.sort((a, b) => b[1] - a[1]);
+    const up = diffs[0], down = diffs[diffs.length - 1];
+    const line = (d, w) => `<div>${w} <b>${esc(d[0])}</b>: <span class="num ${d[1] > 0 ? "neg" : "pos"}">${d[1] > 0 ? "+" : "−"}${brl(Math.abs(d[1]))}</span></div>`;
+    if (up && up[1] > 0) cmp += line(up, "Mais subiu:");
+    if (down && down[1] < 0) cmp += line(down, "Mais caiu:");
+    const dOut = c.out - prev.out;
+    cmp = `<div>Despesas vs. mês anterior: <b class="num ${dOut > 0 ? "neg" : "pos"}">${dOut > 0 ? "+" : "−"}${brl(Math.abs(dOut))}</b>${prev.out ? ` (${dOut >= 0 ? "+" : "−"}${pct(Math.abs(dOut) / prev.out)})` : ""}</div>` + cmp;
+  }
+
+  const alerts = [];
+  if (c.tx.length && c.bal < 0) alerts.push(["bad", `Saldo negativo: as despesas passaram das receitas em ${brl(-c.bal)}.`]);
+  if (fixedShare !== null && fixedShare > 0.5) alerts.push(["", `Despesas fixas em ${pct(fixedShare)} da renda (referência de atenção: acima de 50%).`]);
+  const debt = c.byCat["Dívidas e parcelas"];
+  if (debt) alerts.push(["", `Dívidas e parcelas somam ${brl(debt)}. Se houver rotativo do cartão ou cheque especial, quitar vem antes de poupar.`]);
+  const subs = c.tx.filter(t => t.type === "out" && t.cat === "Assinaturas");
+  if (subs.length >= 3) alerts.push(["", `${subs.length} lançamentos em Assinaturas este mês. Vale conferir se há serviços esquecidos ou repetidos.`]);
+
+  const list = [...c.tx].sort((a, b) => b.date.localeCompare(a.date)).map(t => `
+    <div class="item">
+      <div><div class="d">${esc(t.desc || t.cat)}</div>
+        <div class="m">${fmtDate(t.date)} · ${esc(t.cat)}${t.type === "out" ? `<span class="tag">${t.fixed ? "fixa" : "variável"}</span>` : ""}${t.ex ? `<span class="tag">exemplo</span>` : ""}</div></div>
+      <div class="a num ${t.type === "in" ? "pos" : "neg"}">${t.type === "in" ? "+" : "−"}${brl(t.cents)}</div>
+      <button class="del ${armed === t.id ? "sure" : ""}" data-del="${t.id}">${armed === t.id ? "Toque para confirmar" : "Apagar"}</button>
+    </div>`).join("");
+
+  document.getElementById("app").innerHTML = `
+    <div class="top"><h1>Lança Fácil</h1>
+      <div class="month"><button data-m="-1" aria-label="Mês anterior">‹</button><span>${monthLabel(ym)}</span><button data-m="1" aria-label="Próximo mês">›</button></div></div>
+    ${store.example ? `<div class="banner"><span>Estes são dados de exemplo. Apague para começar com os seus.</span><button id="clearEx">Apagar exemplos</button></div>` : ""}
+    <div class="balance">
+      <div><div class="label">Saldo do mês</div><div class="big num ${c.bal < 0 ? "neg" : ""}">${c.bal < 0 ? "−" : ""}${brl(Math.abs(c.bal))}</div></div>
+      <div class="split"><div><div class="label">Receitas</div><div class="v num pos">${brl(c.inc)}</div></div><div><div class="label">Despesas</div><div class="v num neg">${brl(c.out)}</div></div></div>
+      <div class="stats"><div><div class="label">Taxa de poupança</div><div class="v num ${rate !== null && rate < 0 ? "neg" : ""}">${rate === null ? "—" : (rate < 0 ? "−" : "") + pct(Math.abs(rate))}</div></div>
+        <div><div class="label">Fixas sobre a renda</div><div class="v num">${fixedShare === null ? "—" : pct(fixedShare)}</div></div></div>
+    </div>
+    ${alerts.length ? `<section class="card"><h2>Pontos de atenção</h2>${alerts.map(a => `<div class="alert ${a[0]}">${esc(a[1])}</div>`).join("")}</section>` : ""}
+    <section class="card"><h2>Maiores gastos</h2>
+      ${top.length ? top.map(([k, v]) => `<div class="cat"><div class="row"><span>${esc(k)}</span><b class="num">${brl(v)}${c.inc > 0 ? ` · ${pct(v / c.inc)}` : ""}</b></div><div class="bar"><i style="width:${Math.max(4, v / maxTop * 100)}%"></i></div></div>`).join("") : `<div class="empty">Sem despesas neste mês.</div>`}
+      ${c.inc > 0 && top.length ? `<div class="muted">Percentual sobre a renda do mês.</div>` : ""}
+      ${cmp ? `<div class="cmp">${cmp}</div>` : ""}
+    </section>
+    <section class="card"><h2>Lançamentos</h2><div class="list">${list || `<div class="empty">Nada lançado neste mês. Use os botões abaixo.</div>`}</div></section>
+    <section class="card more"><h2>Backup</h2>
+      <div class="muted">Seus dados ficam só neste aparelho e neste navegador. Copie o backup de vez em quando para não perder.</div>
+      <div class="two"><button class="ghost" id="copyBk">Copiar backup</button><button class="ghost" id="showRs">Restaurar</button></div>
+      <div id="bkmsg" class="muted"></div>
+    </section>`;
+}
+
+function openSheet(type) {
+  const isOut = type === "out";
+  const cats = isOut ? CATS : INCOME_CATS;
+  let fixed = false;
+  document.getElementById("modal").innerHTML = `
+  <div class="scrim" id="scrim"><form class="sheet" id="form" novalidate>
+    <h2>${isOut ? "Nova despesa" : "Nova receita"}</h2>
+    <label>Valor (R$)<input class="amount" id="f-val" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>
+    <label>Descrição<input id="f-desc" placeholder="${isOut ? "Ex.: Mercado, Aluguel" : "Ex.: Salário, Venda"}" autocomplete="off"></label>
+    <div class="two">
+      <label>Categoria<select id="f-cat">${cats.map(c => `<option>${c}</option>`).join("")}</select></label>
+      <label>Data<input type="date" id="f-date" value="${today()}"></label>
+    </div>
+    ${isOut ? `<div><div class="muted" style="margin-bottom:4px">Esta despesa é</div><div class="seg"><button type="button" id="b-var" aria-pressed="true">Variável</button><button type="button" id="b-fix" aria-pressed="false">Fixa</button></div></div>` : ""}
+    <div class="err" id="err"></div>
+    <button class="save" type="submit">Salvar</button>
+    <button class="ghost" type="button" id="cancel">Cancelar</button>
+  </form></div>`;
+  const $ = id => document.getElementById(id);
+  if (isOut) {
+    $("b-var").onclick = () => { fixed = false; $("b-var").setAttribute("aria-pressed", "true"); $("b-fix").setAttribute("aria-pressed", "false"); };
+    $("b-fix").onclick = () => { fixed = true; $("b-fix").setAttribute("aria-pressed", "true"); $("b-var").setAttribute("aria-pressed", "false"); };
+    // sugestão simples de categoria pela descrição
+    $("f-desc").addEventListener("input", e => {
+      const s = e.target.value.toLowerCase();
+      const map = [[/alug|condom|luz|energia|água|agua|internet/, "Moradia"], [/mercado|super|padaria|ifood|restaur|lanche/, "Alimentação"], [/uber|99|combust|gasolina|ônibus|onibus|estacion/, "Transporte"], [/farm|médic|medic|plano de saúde|consulta/, "Saúde"], [/escola|curso|faculdade|livro/, "Educação"], [/cinema|bar |viagem|show/, "Lazer"], [/netflix|spotify|stream|assinatura|prime/, "Assinaturas"], [/parcela|cartão|cartao|empréstimo|emprestimo|financ/, "Dívidas e parcelas"], [/roupa|loja|shopping/, "Compras"]];
+      const hit = map.find(m => m[0].test(s)); if (hit) $("f-cat").value = hit[1];
+    });
+  }
+  $("cancel").onclick = () => { document.getElementById("modal").innerHTML = ""; };
+  $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
+  $("form").addEventListener("submit", e => {
+    e.preventDefault();
+    const cents = parseMoney($("f-val").value);
+    const date = $("f-date").value;
+    if (!cents || cents <= 0) { $("err").textContent = "Informe um valor maior que zero. Ex.: 45,90"; return; }
+    if (!date) { $("err").textContent = "Escolha a data."; return; }
+    if (store.example) { store.tx = store.tx.filter(t => !t.ex); store.example = false; }
+    store.tx.push({ id: uid(), date, type, cat: $("f-cat").value, desc: $("f-desc").value.trim(), cents, fixed: isOut ? fixed : false });
+    save(); ym = date.slice(0, 7);
+    document.getElementById("modal").innerHTML = ""; render();
+  });
+  setTimeout(() => $("f-val").focus(), 50);
+}
+
+function parseMoney(s) {
+  s = String(s).replace(/[^\d.,]/g, "");
+  if (!s) return 0;
+  if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
+  else if ((s.match(/\./g) || []).length > 1) s = s.replace(/\./g, "");
+  const n = Number(s);
+  return isFinite(n) ? Math.round(n * 100) : 0;
+}
+
+document.addEventListener("click", e => {
+  const t = e.target.closest("button"); if (!t) return;
+  if (t.dataset.m) { ym = shift(ym, Number(t.dataset.m)); armed = null; render(); }
+  else if (t.dataset.del) {
+    if (armed === t.dataset.del) { store.tx = store.tx.filter(x => x.id !== armed); armed = null; if (!store.tx.some(x => x.ex)) store.example = false; save(); }
+    else armed = t.dataset.del;
+    render();
+  }
+  else if (t.id === "clearEx") { store.tx = store.tx.filter(x => !x.ex); store.example = false; save(); render(); }
+  else if (t.id === "copyBk") {
+    const txt = JSON.stringify(store);
+    const msg = document.getElementById("bkmsg");
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => { msg.textContent = "Backup copiado. Cole em um lugar seguro, como suas notas."; })
+      .catch(() => { msg.innerHTML = `Não foi possível copiar sozinho. Selecione e copie:<textarea readonly>${esc(txt)}</textarea>`; msg.querySelector("textarea").select(); });
+  }
+  else if (t.id === "showRs") {
+    document.getElementById("bkmsg").innerHTML = `<textarea id="rs" placeholder="Cole aqui o backup"></textarea><button class="ghost" id="doRs" style="width:100%;margin-top:6px">Restaurar este backup</button>`;
+  }
+  else if (t.id === "doRs") {
+    try { const o = JSON.parse(document.getElementById("rs").value); if (!Array.isArray(o.tx)) throw 0; store = { tx: o.tx, example: !!o.example }; save(); render(); }
+    catch (_) { document.getElementById("bkmsg").insertAdjacentHTML("beforeend", `<div class="err">Backup inválido. Cole o texto completo.</div>`); }
+  }
+});
+document.getElementById("addOut").onclick = () => openSheet("out");
+document.getElementById("addIn").onclick = () => openSheet("in");
+load(); render();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
+</script>
+</body></html>
