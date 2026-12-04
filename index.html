@@ -188,6 +188,11 @@ input[type=file] { padding: 10px; font-size: 14px; }
 .toggle { border: 1px solid var(--line); background: var(--bg); border-radius: 12px; padding: 10px; font-weight: 600; text-align: left; }
 .toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .info { background: var(--in-soft); color: var(--in); border-radius: 12px; padding: 9px 12px; font-size: 14px; }
+.acc { display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); align-items: center; }
+.acc:first-of-type { border-top: 0; padding-top: 0; }
+.acc.total { border-top: 1px dashed var(--line); }
+.fc { border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 4px; font-size: 14px; }
+.fc .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .12em; }
 .aitxt { font-size: 14.5px; line-height: 1.55; }
 .tabs button { font-size: 12.5px; padding: 9px 0; }
 .tabs { grid-template-columns: repeat(5, 1fr); gap: 2px; }
@@ -244,23 +249,25 @@ const incomeCat = s => /sal[aá]rio/i.test(s) ? "Salário" : /venda|vendi/i.test
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let imp = null, pendingBk = null, aiChat = [], aiBusy = false, aiErr = "", aiConfirm = false;
 
-function norm() { store.budgets = store.budgets || {}; store.recurring = store.recurring || []; store.lastBackup = store.lastBackup || 0; store.reserve = store.reserve || 0; store.ai = store.ai || { url: "", code: "" }; }
+function norm() { store.budgets = store.budgets || {}; store.recurring = store.recurring || []; store.lastBackup = store.lastBackup || 0; store.reserve = store.reserve || 0; store.ai = store.ai || { url: "", code: "" };
+  if (!Array.isArray(store.accounts) || !store.accounts.length) store.accounts = [{ id: "main", name: "Conta principal", type: ACC_TYPES[0], opening: 0 }]; }
 const daysIn = (y, m) => new Date(y, m, 0).getDate();
 function applyRecurring() {
   let changed = false; const now = today(), cur = now.slice(0, 7);
   for (const r of store.recurring) {
-    let m = r.start, guard = 0;
-    while (m <= cur && guard++ < 120) {
+    let m = r.start, guard = 0; const last = r.plan ? shift(cur, 1) : cur;
+    while (m <= last && guard++ < 120) {
       const [y, mm] = m.split("-").map(Number), d = Math.min(r.day, daysIn(y, mm));
       const date = `${m}-${String(d).padStart(2, "0")}`;
-      if (date <= now && !(r.skip || []).includes(m) && !store.tx.some(t => t.recId === r.id && t.date.startsWith(m))) {
-        store.tx.push({ id: uid(), date, type: r.type, cat: r.cat, desc: r.desc, cents: r.cents, fixed: r.fixed, recId: r.id }); changed = true;
+      if ((r.plan || date <= now) && !(r.skip || []).includes(m) && !store.tx.some(t => t.recId === r.id && t.date.startsWith(m))) {
+        store.tx.push({ id: uid(), date, type: r.type, cat: r.cat, desc: r.desc, cents: r.cents, fixed: r.fixed, recId: r.id, acc: r.acc, planned: !!r.plan }); changed = true;
       }
       m = shift(m, 1);
     }
   }
   return changed;
 }
+function clearExample() { store.tx = store.tx.filter(t => !t.ex); store.accounts = store.accounts.filter(a => !a.ex); store.example = false; norm(); }
 function afterOpen() { norm(); if (applyRecurring()) save(); }
 
 /* voz: "gastei 45 reais no mercado" */
@@ -340,6 +347,7 @@ function buildSummary(c, prev) {
   }
   const bs = Object.entries(store.budgets).filter(([k, v]) => v > 0);
   if (bs.length) { L.push("Orçamentos (gasto/limite):"); bs.forEach(([k, l]) => L.push(`- ${k}: ${brl(c.byCat[k] || 0)} / ${brl(l)}`)); }
+  if (c.pOut || c.pIn) L.push(`Previsto no mês: a pagar ${brl(c.pOut)}, a receber ${brl(c.pIn)}`);
   L.push(`Reserva de emergência informada: ${store.reserve > 0 ? brl(store.reserve) : "não informada"}`);
   const srcs = new Set(c.tx.filter(t => t.type === "in").map(t => (t.desc || t.cat).toLowerCase()));
   L.push(`Fontes de renda no mês: ${srcs.size}`);
@@ -376,15 +384,17 @@ function shift(s, n) { const [y, m] = s.split("-").map(Number); const d = new Da
 function monthLabel(s) { const [y, m] = s.split("-").map(Number); const t = new Date(y, m - 1, 1).toLocaleDateString("pt-BR", { month: "long", year: "numeric" }); return t.charAt(0).toUpperCase() + t.slice(1); }
 function seedStore() {
   const m = today().slice(0, 7), p = shift(m, -1);
-  const t = (mm, d, type, cat, desc, v, fixed) => ({ id: uid(), date: `${mm}-${d}`, type, cat, desc, cents: v, fixed, ex: true });
-  return { example: true, reserve: 0, budgets: {}, recurring: [], lastBackup: 0, tx: [
+  const t = (mm, d, type, cat, desc, v, fixed, acc) => ({ id: uid(), date: `${mm}-${d}`, type, cat, desc, cents: v, fixed, ex: true, acc: acc || "main" });
+  return { example: true, reserve: 0, budgets: {}, recurring: [], lastBackup: 0, accounts: [{ id: "main", name: "Conta principal", type: ACC_TYPES[0], opening: 100000, ex: true }, { id: "wallet", name: "Carteira", type: ACC_TYPES[2], opening: 15000, ex: true }], tx: [
+    { ...t(shift(m, 0), "28", "out", "Moradia", "Internet", 9990, true), planned: true },
+    { ...t(shift(m, 1), "05", "in", "Salário", "Salário", 450000), planned: true },
     t(m, "05", "in", "Salário", "Salário", 450000),
     t(m, "10", "out", "Moradia", "Aluguel", 120000, true),
     t(m, "12", "out", "Alimentação", "Supermercado", 68000, false),
     t(m, "14", "out", "Transporte", "Combustível", 24000, false),
     t(m, "15", "out", "Assinaturas", "Streaming", 3990, true),
     t(m, "16", "out", "Assinaturas", "Música", 2190, true),
-    t(m, "18", "out", "Lazer", "Restaurante", 9500, false),
+    t(m, "18", "out", "Lazer", "Restaurante", 9500, false, "wallet"),
     t(p, "05", "in", "Salário", "Salário", 450000),
     t(p, "10", "out", "Moradia", "Aluguel", 120000, true),
     t(p, "12", "out", "Alimentação", "Supermercado", 59000, false),
@@ -396,14 +406,29 @@ function seedStore() {
 
 /* ---------- cálculos ---------- */
 function calc(month) {
-  const tx = store.tx.filter(t => t.date.startsWith(month));
+  const all = store.tx.filter(t => t.date.startsWith(month));
+  const tx = all.filter(t => !t.planned), planned = all.filter(t => t.planned);
   let inc = 0, out = 0, fixed = 0; const byCat = {};
   for (const t of tx) {
     if (t.type === "in") inc += t.cents;
     else { out += t.cents; if (t.fixed) fixed += t.cents; byCat[t.cat] = (byCat[t.cat] || 0) + t.cents; }
   }
-  return { tx, inc, out, fixed, bal: inc - out, byCat };
+  const pOut = sum(planned.filter(t => t.type === "out"), t => t.cents), pIn = sum(planned.filter(t => t.type === "in"), t => t.cents);
+  return { tx, planned, inc, out, fixed, bal: inc - out, byCat, pOut, pIn };
 }
+/* contas */
+const ACC_TYPES = ["Conta corrente", "Poupança", "Carteira (dinheiro)", "Cartão de crédito", "Outra"];
+const accOf = t => store.accounts.some(a => a.id === t.acc) ? t.acc : store.accounts[0].id;
+const accName = id => (store.accounts.find(a => a.id === id) || store.accounts[0]).name;
+function accBalances(month) {
+  return store.accounts.map(a => {
+    const mine = store.tx.filter(t => !t.planned && accOf(t) === a.id);
+    const ins = x => sum(x.filter(t => t.type === "in"), t => t.cents), outs = x => sum(x.filter(t => t.type === "out"), t => t.cents);
+    const m = mine.filter(t => t.date.startsWith(month));
+    return { a, bal: a.opening + ins(mine) - outs(mine), min: ins(m), mout: outs(m) };
+  });
+}
+const accOptions = sel => store.accounts.map(a => `<option value="${a.id}"${a.id === sel ? " selected" : ""}>${esc(a.name)}</option>`).join("");
 
 const CUTS = { "Alimentação": [.10, "Faça a lista da semana antes de ir ao mercado, compare preços e reduza pedidos por aplicativo."],
   "Transporte": [.10, "Compare o custo de aplicativo, transporte público e carona, e junte deslocamentos no mesmo dia."],
@@ -442,6 +467,8 @@ function buildAlerts(c) {
   if (debt) a.push(["", `Dívidas e parcelas somam ${brl(debt)}. Se houver rotativo do cartão ou cheque especial, quitar vem antes de poupar.`]);
   const subs = c.tx.filter(t => t.type === "out" && t.cat === "Assinaturas");
   if (subs.length >= 3) a.push(["", `${subs.length} lançamentos em Assinaturas. Vale conferir se há serviços esquecidos ou repetidos.`]);
+  const overdue = store.tx.filter(t => t.planned && t.type === "out" && t.date < today());
+  if (overdue.length) a.unshift(["bad", `${overdue.length} conta${overdue.length > 1 ? "s" : ""} prevista${overdue.length > 1 ? "s" : ""} vencida${overdue.length > 1 ? "s" : ""}, somando ${brl(sum(overdue, t => t.cents))}. Veja na aba Lançar.`]);
   const srcs = new Set(c.tx.filter(t => t.type === "in").map(t => (t.desc || t.cat).toLowerCase()));
   if (c.inc > 0 && srcs.size === 1) a.push(["", "Toda a renda vem de uma única fonte. Uma segunda fonte, ou uma reserva maior, reduz o risco."]);
   if (c.out > 0 && !(store.reserve > 0)) a.push(["", "Reserva de emergência não informada. Veja a aba Dicas."]);
@@ -519,9 +546,15 @@ function evol() {
     const lab = new Date(...d.m.split("-").map((v, j) => j === 1 ? v - 1 : +v), 1).toLocaleDateString("pt-BR", { month: "short" }).replace(".", "");
     return `<rect x="${x}" y="${base - hi}" width="16" height="${hi}" rx="3" fill="var(--in)"/><rect x="${x + 19}" y="${base - ho}" width="16" height="${ho}" rx="3" fill="var(--out)"/><text x="${x + 17.5}" y="122" text-anchor="middle">${lab}</text>`; }).join("");
   const withData = data.filter(d => d.out > 0), avg = withData.length ? Math.round(sum(withData, d => d.out) / withData.length) : 0;
-  return `<section class="card"><h2>Evolução mês a mês</h2><div class="chart"><svg viewBox="0 0 320 128" role="img" aria-label="Receitas e despesas dos últimos 6 meses">${grid}${bars}</svg></div>
+  return `<section class="card"><h2>Evolução mês a mês</h2><div class="chart"><svg viewBox="-8 0 328 128" role="img" aria-label="Receitas e despesas dos últimos 6 meses">${grid}${bars}</svg></div>
     <div class="key"><span><i style="background:var(--in)"></i>Receitas</span><span><i style="background:var(--out)"></i>Despesas</span></div>
     ${avg ? `<div class="muted">Média de despesas nos meses com lançamentos: ${brl(avg)}.</div>` : ""}</section>`;
+}
+function accountsCard() {
+  const rows = accBalances(ym); if (!rows.length) return "";
+  const total = sum(rows, r => r.bal);
+  return `<section class="card"><h2>Minhas contas</h2>${rows.map(r => `<div class="acc"><div><div class="d" style="font-weight:600">${esc(r.a.name)}</div><div class="m muted">${esc(r.a.type)} · no mês: <span class="pos num">+${brl(r.min)}</span> <span class="neg num">−${brl(r.mout)}</span></div></div><div class="num ${r.bal < 0 ? "neg" : ""}" style="font-weight:600">${r.bal < 0 ? "−" : ""}${brl(Math.abs(r.bal))}</div></div>`).join("")}
+    ${rows.length > 1 ? `<div class="acc total"><div class="muted">Total em todas as contas</div><div class="num" style="font-weight:600">${total < 0 ? "−" : ""}${brl(Math.abs(total))}</div></div>` : ""}</section>`;
 }
 function viewResumo(c, prev, rate) {
   const alerts = buildAlerts(c);
@@ -539,6 +572,7 @@ function viewResumo(c, prev, rate) {
     if (down && down[1] < 0) cmp += line(down, "Mais caiu:");
   }
   return `${alerts.length ? `<section class="card"><h2>Pontos de atenção</h2>${alerts.map(a => `<div class="alert ${a[0]}">${esc(a[1])}</div>`).join("")}</section>` : ""}
+    ${accountsCard()}
     ${budgetCard(c)}
     <section class="card"><h2>Maiores gastos</h2>
       ${top.length ? top.map(([k, v]) => `<div class="cat"><div class="row"><span>${esc(k)}</span><b class="num">${brl(v)}${c.inc > 0 ? ` · ${pct(v / c.inc)}` : ""}</b></div><div class="bar"><i style="width:${Math.max(4, v / maxTop * 100)}%"></i></div></div>`).join("") : `<div class="empty">Sem despesas neste mês.</div>`}
@@ -580,23 +614,41 @@ function viewDicas(c, prev) {
     </section>`;
 }
 
-function viewLanc(c) {
-  const list = [...c.tx].sort((a, b) => b.date.localeCompare(a.date)).map(t => `
-    <div class="item">
+function itemRow(t) {
+  const late = t.planned && t.date < today();
+  const multi = store.accounts.length > 1;
+  return `<div class="item">
       <div><div class="d">${esc(t.desc || t.cat)}</div>
-        <div class="m">${fmtDate(t.date)} · ${esc(t.cat)}${t.type === "out" ? `<button class="tag" data-fix="${t.id}" aria-label="Alternar entre fixa e variável">${t.fixed ? "fixa" : "variável"}</button>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${t.ex ? `<span class="tag">exemplo</span>` : ""}</div></div>
+        <div class="m">${fmtDate(t.date)} · ${esc(t.cat)}${multi ? " · " + esc(accName(accOf(t))) : ""}${t.type === "out" ? `<button class="tag" data-fix="${t.id}" aria-label="Alternar entre fixa e variável">${t.fixed ? "fixa" : "variável"}</button>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : ""}${t.ex ? `<span class="tag">exemplo</span>` : ""}</div></div>
       <div class="a num ${t.type === "in" ? "pos" : "neg"}">${t.type === "in" ? "+" : "−"}${brl(t.cents)}</div>
       <div class="acts"><select class="catsel" data-cat="${t.id}" aria-label="Categoria">${(t.type === "in" ? INCOME_CATS : CATS).map(k => `<option${k === t.cat ? " selected" : ""}>${k}</option>`).join("")}</select>
+      ${multi ? `<select class="catsel" data-acc="${t.id}" aria-label="Conta">${accOptions(accOf(t))}</select>` : ""}
+      ${t.planned ? `<button class="ghost" data-baixa="${t.id}" style="padding:4px 10px;font-size:13px">${t.type === "in" ? "Dar baixa (recebi)" : "Dar baixa (paguei)"}</button>` : ""}
       <button class="del ${armed === t.id ? "sure" : ""}" data-del="${t.id}" style="grid-column:auto">${armed === t.id ? "Toque para confirmar" : "Apagar"}</button></div>
-    </div>`).join("");
-  return `${flash ? `<div class="info">${esc(flash)}</div>` : ""}<section class="card"><h2>Lançamentos</h2><div class="list">${list || `<div class="empty">Nada lançado neste mês. Use os botões abaixo.</div>`}</div></section>`;
+    </div>`;
+}
+function viewLanc(c) {
+  const cur = today().slice(0, 7), now = today();
+  const planned = store.tx.filter(t => t.planned && (t.date.startsWith(ym) || (ym === cur && t.date < now))).sort((a, b) => a.date.localeCompare(b.date));
+  const list = [...c.tx].sort((a, b) => b.date.localeCompare(a.date)).map(itemRow).join("");
+  return `${flash ? `<div class="info">${esc(flash)}</div>` : ""}
+    ${planned.length ? `<section class="card"><h2>Previstos (ainda não pagos)</h2><div class="list">${planned.map(itemRow).join("")}</div><div class="muted">Ao dar baixa, o lançamento passa a contar no saldo e na conta escolhida.</div></section>` : ""}
+    <section class="card"><h2>Lançamentos</h2><div class="list">${list || `<div class="empty">Nada lançado neste mês. Use os botões abaixo.</div>`}</div></section>`;
 }
 
 function viewPlano(c) {
   const rows = CATS.map((k, i) => { const lim = store.budgets[k] || 0, sp = c.byCat[k] || 0;
     return `<label>${esc(k)} <span class="muted" style="text-transform:none;letter-spacing:0">· gasto no mês: ${brl(sp)}</span><input id="b-${i}" inputmode="decimal" placeholder="Sem limite" autocomplete="off" value="${lim ? (lim / 100).toFixed(2).replace(".", ",") : ""}"></label>`; }).join("");
-  const recs = store.recurring.map(r => `<div class="rec"><div><div class="d" style="font-weight:500">${esc(r.desc || r.cat)}</div><div class="m muted">${r.type === "in" ? "Receita" : "Despesa"} · ${esc(r.cat)} · todo dia ${r.day} · desde ${fmtDate(r.start + "-01").slice(3)}</div></div><div class="a num ${r.type === "in" ? "pos" : "neg"}" style="text-align:right;font-weight:600;font-size:14px">${brl(r.cents)}</div><div class="acts"><button class="del ${armed === r.id ? "sure" : ""}" data-delrec="${r.id}" style="grid-column:auto">${armed === r.id ? "Toque para confirmar" : "Parar de repetir"}</button></div></div>`).join("");
-  return `<section class="card more"><h2>Orçamento por categoria</h2>
+  const recs = store.recurring.map(r => `<div class="rec"><div><div class="d" style="font-weight:500">${esc(r.desc || r.cat)}</div><div class="m muted">${r.type === "in" ? "Receita" : "Despesa"} · ${esc(r.cat)} · todo dia ${r.day}${r.plan ? " · previsão" : ""} · desde ${fmtDate(r.start + "-01").slice(3)}</div></div><div class="a num ${r.type === "in" ? "pos" : "neg"}" style="text-align:right;font-weight:600;font-size:14px">${brl(r.cents)}</div><div class="acts"><button class="del ${armed === r.id ? "sure" : ""}" data-delrec="${r.id}" style="grid-column:auto">${armed === r.id ? "Toque para confirmar" : "Parar de repetir"}</button></div></div>`).join("");
+  const usage = id => store.tx.some(t => accOf(t) === id) || store.recurring.some(r => r.acc === id);
+  const accs = store.accounts.map(a => `<div class="rec"><div><div class="d" style="font-weight:500">${esc(a.name)}</div><div class="m muted">${esc(a.type)} · saldo inicial ${brl(a.opening)}</div></div><div class="acts"><button class="del ${armed === a.id ? "sure" : ""}" data-delacc="${a.id}" style="grid-column:auto"${store.accounts.length < 2 || usage(a.id) ? " disabled" : ""}>${armed === a.id ? "Toque para confirmar" : usage(a.id) ? "Tem lançamentos" : "Remover"}</button></div></div>`).join("");
+  return `<section class="card more"><h2>Contas</h2>
+      <div class="muted">Cadastre de onde o dinheiro sai e onde ele entra: conta corrente, carteira, cartão. Ao lançar, você escolhe a conta, e o Resumo mostra o saldo de cada uma.</div>
+      ${accs}
+      <form id="accForm" class="more" novalidate><label>Nome da conta<input id="a-name" maxlength="30" placeholder="Ex.: Banco, Carteira, Cartão" autocomplete="off"></label>
+        <div class="two"><label>Tipo<select id="a-type">${ACC_TYPES.map(x => `<option>${x}</option>`).join("")}</select></label><label>Saldo inicial (R$)<input id="a-open" inputmode="decimal" placeholder="0,00" autocomplete="off"></label></div>
+        <div class="err" id="accerr"></div><button class="ghost" type="submit">Adicionar conta</button></form></section>
+    <section class="card more"><h2>Orçamento por categoria</h2>
       <div class="muted">Defina um limite mensal. O app avisa quando você chegar a 80% e quando passar do limite. Comece pelas categorias que mais pesam.</div>
       <form id="budgetForm" class="more" novalidate>${rows}<button class="save" type="submit">Salvar orçamento</button></form>
       ${flash ? `<div class="info">${esc(flash)}</div>` : ""}</section>
@@ -614,6 +666,7 @@ function impView() {
   const tin = sum(fresh.filter(r => r.type === "in"), r => r.cents), tout = sum(fresh.filter(r => r.type === "out"), r => r.cents);
   return `<div class="two"><label>Data<select data-imp="date">${opts(imp.map.date)}</select></label><label>Valor<select data-imp="val">${opts(imp.map.val)}</select></label></div>
     <label>Descrição<select data-imp="desc">${opts(imp.map.desc)}</select></label>
+    <label>Conta do extrato<select data-imp="acc">${accOptions(imp.acc || store.lastAcc || store.accounts[0].id)}</select></label>
     <label style="grid-template-columns:auto 1fr;align-items:center;text-transform:none;letter-spacing:0"><input type="checkbox" data-imp="invert" style="width:auto"${imp.invert ? " checked" : ""}> Inverter sinal (se as compras aparecem como positivas)</label>
     <div class="tbl"><table><tr><th>Data</th><th>Descrição</th><th>Valor</th><th>Categoria</th></tr>${fresh.slice(0, 5).map(r => `<tr><td>${fmtDate(r.date)}</td><td>${esc(r.desc.slice(0, 22))}</td><td>${r.type === "in" ? "+" : "−"}${brl(r.cents)}</td><td>${esc(r.cat)}</td></tr>`).join("")}</table></div>
     <div class="muted">${fresh.length} lançamentos novos (${rows.length - fresh.length} já existiam). Receitas ${brl(tin)}, despesas ${brl(tout)}. Mostrando os 5 primeiros.</div>
@@ -671,6 +724,7 @@ function render() {
       <div class="split"><div><div class="label">Receitas</div><div class="v num pos">${brl(c.inc)}</div></div><div><div class="label">Despesas</div><div class="v num neg">${brl(c.out)}</div></div></div>
       <div class="stats"><div><div class="label">Taxa de poupança</div><div class="v num ${rate !== null && rate < 0 ? "neg" : ""}">${rate === null ? "—" : (rate < 0 ? "−" : "") + pct(Math.abs(rate))}</div></div>
         <div><div class="label">Fixas / renda</div><div class="v num">${fixedShare === null ? "—" : pct(fixedShare)}</div></div></div>
+      ${c.pOut || c.pIn ? `<div class="fc"><div class="label">Previsto para o mês</div><div class="muted">A pagar <b class="num neg">${brl(c.pOut)}</b> · a receber <b class="num pos">${brl(c.pIn)}</b></div><div>Saldo previsto: <b class="num ${c.bal + c.pIn - c.pOut < 0 ? "neg" : ""}">${c.bal + c.pIn - c.pOut < 0 ? "−" : ""}${brl(Math.abs(c.bal + c.pIn - c.pOut))}</b></div></div>` : ""}
     </div></div>
     <div class="tabs" role="tablist">${tabs.map(t => `<button role="tab" data-tab="${t[0]}" aria-selected="${tab === t[0]}">${t[1]}</button>`).join("")}</div>
     ${body}`;
@@ -680,7 +734,7 @@ function render() {
 function openSheet(type, pre = {}) {
   const isOut = type === "out";
   const cats = isOut ? CATS : INCOME_CATS;
-  let fixed = !!pre.repeat && isOut, repeat = !!pre.repeat;
+  let fixed = !!pre.repeat && isOut, repeat = !!pre.repeat, planned = !!pre.planned;
   $("modal").innerHTML = `
   <div class="scrim" id="scrim"><form class="sheet" id="form" novalidate>
     <h2>${isOut ? "Nova despesa" : "Nova receita"}</h2>
@@ -692,6 +746,8 @@ function openSheet(type, pre = {}) {
       <label>Categoria<select id="f-cat">${cats.map(c => `<option${c === pre.cat ? " selected" : ""}>${c}</option>`).join("")}</select></label>
       <label>Data<input type="date" id="f-date" value="${/^\d{4}-\d{2}-\d{2}$/.test(pre.date || "") ? pre.date : today()}"></label>
     </div>
+    <label>${isOut ? "Sai da conta" : "Entra na conta"}<select id="f-acc">${accOptions(pre.acc || store.lastAcc || store.accounts[0].id)}</select></label>
+    <button type="button" class="toggle" id="b-plan" aria-pressed="${planned}">${isOut ? "É uma previsão: ainda não paguei (a data é o vencimento)" : "É uma previsão: ainda não recebi (a data é a esperada)"}</button>
     ${isOut ? `<div><div class="muted" style="margin-bottom:4px">Esta despesa é</div><div class="seg"><button type="button" id="b-var" aria-pressed="${!fixed}">Variável</button><button type="button" id="b-fix" aria-pressed="${fixed}">Fixa</button></div></div>` : ""}
     <button type="button" class="toggle" id="b-rep" aria-pressed="${repeat}">Repetir todo mês neste dia</button>
     <div class="err" id="err"></div>
@@ -703,6 +759,7 @@ function openSheet(type, pre = {}) {
     $("b-fix").onclick = () => { fixed = true; $("b-fix").setAttribute("aria-pressed", "true"); $("b-var").setAttribute("aria-pressed", "false"); };
     $("f-desc").addEventListener("input", e => { const h = classify(e.target.value); if (h) $("f-cat").value = h; });
   }
+  $("b-plan").onclick = () => { planned = !planned; $("b-plan").setAttribute("aria-pressed", planned); };
   $("b-rep").onclick = () => { repeat = !repeat; $("b-rep").setAttribute("aria-pressed", repeat); if (isOut && repeat) $("b-fix").click(); };
   if (SR) $("mic").onclick = () => {
     try {
@@ -735,9 +792,10 @@ function openSheet(type, pre = {}) {
     const cents = parseMoney($("f-val").value), date = $("f-date").value;
     if (!cents || cents <= 0) { $("err").textContent = "Informe um valor maior que zero. Ex.: 45,90"; return; }
     if (!date) { $("err").textContent = "Escolha a data."; return; }
-    if (store.example) { store.tx = store.tx.filter(t => !t.ex); store.example = false; }
-    const item = { type, cat: $("f-cat").value, desc: $("f-desc").value.trim(), cents, fixed: isOut ? fixed : false };
-    if (repeat) { store.recurring.push({ id: uid(), ...item, day: Number(date.slice(8)), start: date.slice(0, 7) }); applyRecurring(); flash = "Lançamento recorrente criado."; }
+    if (store.example) { clearExample(); }
+    const item = { type, cat: $("f-cat").value, desc: $("f-desc").value.trim(), cents, fixed: isOut ? fixed : false, acc: $("f-acc").value, planned };
+    store.lastAcc = item.acc;
+    if (repeat) { const { planned: pl, ...base } = item; store.recurring.push({ id: uid(), ...base, plan: pl, day: Number(date.slice(8)), start: date.slice(0, 7) }); applyRecurring(); flash = "Lançamento recorrente criado."; }
     else { store.tx.push({ id: uid(), date, ...item }); flash = ""; }
     save(); ym = date.slice(0, 7);
     $("modal").innerHTML = ""; render();
@@ -753,6 +811,17 @@ function parseMoney(s) {
   return isFinite(n) ? Math.round(n * 100) : 0;
 }
 
+let baixaId = null;
+function openBaixa(id) {
+  const t = store.tx.find(x => x.id === id); if (!t) return; baixaId = id;
+  $("modal").innerHTML = `<div class="scrim" id="scrim"><form class="sheet" id="baixa" novalidate>
+    <h2>${t.type === "in" ? "Dar baixa: recebi" : "Dar baixa: paguei"}</h2><div class="muted">${esc(t.desc || t.cat)} · previsto para ${fmtDate(t.date)}</div>
+    <label>Valor ${t.type === "in" ? "recebido" : "pago"} (R$)<input class="amount" id="x-val" inputmode="decimal" value="${(t.cents / 100).toFixed(2).replace(".", ",")}"></label>
+    <div class="two"><label>Data<input type="date" id="x-date" value="${today()}"></label><label>${t.type === "in" ? "Entrou na conta" : "Saiu da conta"}<select id="x-acc">${accOptions(accOf(t))}</select></label></div>
+    <div class="err" id="err"></div><button class="save" type="submit">Confirmar baixa</button><button class="ghost" type="button" id="cancel">Cancelar</button></form></div>`;
+  $("cancel").onclick = () => { $("modal").innerHTML = ""; };
+  $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
+}
 /* ---------- bloqueio ---------- */
 function lock() {
   if (mode !== "app" || !key) return;
@@ -809,6 +878,15 @@ document.addEventListener("submit", async e => {
     flash = "Senha trocada. Use a nova senha na próxima vez."; render();
   } else if (id === "reserveForm") {
     store.reserve = parseMoney($("r-val").value); save(); render();
+  } else if (id === "baixa") {
+    const t = store.tx.find(x => x.id === baixaId), v = parseMoney($("x-val").value), d = $("x-date").value;
+    if (!t || !v || !d) { $("err").textContent = "Informe o valor e a data."; return; }
+    t.due = t.date; t.date = d; t.cents = v; t.acc = $("x-acc").value; t.planned = false; store.lastAcc = t.acc;
+    save(); ym = d.slice(0, 7); $("modal").innerHTML = ""; flash = "Baixa registrada. O valor já conta no saldo."; render();
+  } else if (id === "accForm") {
+    const name = $("a-name").value.trim(); if (!name) { $("accerr").textContent = "Dê um nome para a conta."; return; }
+    if (store.accounts.some(a => a.name.toLowerCase() === name.toLowerCase())) { $("accerr").textContent = "Já existe uma conta com esse nome."; return; }
+    store.accounts.push({ id: uid(), name, type: $("a-type").value, opening: parseMoney($("a-open").value) }); save(); render();
   } else if (id === "aiCfg") {
     store.ai = { url: $("ai-url").value.trim(), code: $("ai-code").value }; save(); flash = "Conexão salva."; render();
   } else if (id === "aiFollow") {
@@ -832,7 +910,7 @@ document.addEventListener("click", e => {
     else armed = t.dataset.del;
     render();
   }
-  else if (t.id === "clearEx") { store.tx = store.tx.filter(x => !x.ex); store.example = false; save(); render(); }
+  else if (t.id === "clearEx") { clearExample(); save(); render(); }
   else if (t.id === "forgot") {
     $("forgotbox").innerHTML = `<div class="disc"><b>Não dá para recuperar a senha.</b> Os dados estão criptografados com ela. Você pode apagar tudo deste aparelho e criar uma senha nova, depois restaurar um backup, se tiver.<button class="ghost" id="wipe" style="width:100%;margin-top:8px">Apagar tudo e recomeçar</button></div>`;
   }
@@ -841,6 +919,10 @@ document.addEventListener("click", e => {
     else { t.dataset.sure = "1"; t.textContent = "Toque de novo para apagar tudo"; t.style.color = "var(--out)"; t.style.borderColor = "var(--out)"; }
   }
   else if (t.dataset.fix) { const x = store.tx.find(y => y.id === t.dataset.fix); if (x) { x.fixed = !x.fixed; save(); render(); } }
+  else if (t.dataset.baixa) openBaixa(t.dataset.baixa);
+  else if (t.dataset.delacc) {
+    if (armed === t.dataset.delacc) { store.accounts = store.accounts.filter(a => a.id !== armed); armed = null; save(); } else armed = t.dataset.delacc; render();
+  }
   else if (t.dataset.newrec) openSheet(t.dataset.newrec, { repeat: true });
   else if (t.dataset.delrec) {
     if (armed === t.dataset.delrec) { store.recurring = store.recurring.filter(r => r.id !== armed); armed = null; save(); }
@@ -858,8 +940,9 @@ document.addEventListener("click", e => {
   else if (t.id === "doImp") {
     const rows = impRows(), exist = new Set(store.tx.map(x => [x.date, x.cents, x.type, (x.desc || "").toLowerCase()].join("|")));
     const fresh = rows.filter(r => !exist.has([r.date, r.cents, r.type, r.desc.toLowerCase()].join("|")));
-    if (store.example) { store.tx = store.tx.filter(x => !x.ex); store.example = false; }
-    fresh.forEach(r => store.tx.push({ id: uid(), date: r.date, type: r.type, cat: r.cat, desc: r.desc, cents: r.cents, fixed: false }));
+    if (store.example) { clearExample(); }
+    const accId = imp.acc || store.lastAcc || store.accounts[0].id;
+    fresh.forEach(r => store.tx.push({ id: uid(), date: r.date, type: r.type, cat: r.cat, desc: r.desc, cents: r.cents, fixed: false, acc: accId }));
     if (fresh.length) ym = fresh.map(r => r.date).sort().pop().slice(0, 7);
     flash = `${fresh.length} lançamentos importados (${rows.length - fresh.length} repetidos ignorados). Revise as categorias abaixo, é só tocar para trocar.`;
     imp = null; save(); tab = "lanc"; render();
@@ -909,9 +992,10 @@ document.addEventListener("change", e => {
   if (t.id === "csvfile" && t.files[0]) {
     t.files[0].text().then(txt => { const rows = parseCSV(txt); if (rows.length < 2) { imp = null; $("imp").innerHTML = `<div class="err">Não encontrei linhas neste arquivo.</div>`; return; } const g = guessMap(rows); imp = { rows, hasHeader: g.hasHeader, map: g.map, invert: false }; render(); });
   } else if (t.dataset.imp) {
-    if (t.dataset.imp === "invert") imp.invert = t.checked; else imp.map[t.dataset.imp] = Number(t.value);
+    if (t.dataset.imp === "invert") imp.invert = t.checked; else if (t.dataset.imp === "acc") imp.acc = t.value; else imp.map[t.dataset.imp] = Number(t.value);
     $("imp").innerHTML = impView();
-  } else if (t.dataset.cat) { const x = store.tx.find(y => y.id === t.dataset.cat); if (x) { x.cat = t.value; save(); render(); } }
+  } else if (t.dataset.acc) { const x = store.tx.find(y => y.id === t.dataset.acc); if (x) { x.acc = t.value; save(); render(); } }
+  else if (t.dataset.cat) { const x = store.tx.find(y => y.id === t.dataset.cat); if (x) { x.cat = t.value; save(); render(); } }
   else if (t.id === "bkfile" && t.files[0]) {
     t.files[0].text().then(txt => {
       try { pendingBk = JSON.parse(txt); } catch (_) { pendingBk = null; }
