@@ -10,15 +10,17 @@ Abra o endereço do GitHub Pages no celular e escolha "Adicionar à tela inicial
 - `manifest.webmanifest`: nome, cores e ícones para instalar no celular
 - `sw.js`: faz o app abrir sem internet
 - `icons/`: ícones do app
+- `vendor/supabase.js`, `supabase/dados.sql`: login e nuvem (veja `NUVEM.md`)
 - `netlify/functions/claude.mjs`, `netlify.toml`, `package.json`: servidor do assistente Claude (veja `SERVIDOR.md`)
 
 ## Hoje
 - Senha de acesso, dados criptografados no aparelho, backup em arquivo.
 - Gráficos, orçamento, recorrentes, importação de CSV, voz, dicas.
+- Conta e nuvem opcionais (Supabase): cópia criptografada, abre em outro aparelho. Veja `NUVEM.md`.
 - Assistente Claude e foto de nota: prontos no código, dependem do servidor (`SERVIDOR.md`).
 
 ## Falta para vender
-1. Conta de usuário (login), dados guardados em servidor e cobrança do uso do Claude por usuário, para não perder ao trocar de celular.
+1. Cobrança do uso do Claude por usuário e limite por plano (login e dados na nuvem já existem, veja `NUVEM.md`).
 2. Pagamento e assinatura (cobrança recorrente, teste grátis, cancelamento).
 3. Política de privacidade e termos de uso, e cuidado com a LGPD (são dados financeiros).
 4. Nome, marca e domínio próprios.

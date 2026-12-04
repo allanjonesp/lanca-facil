@@ -204,6 +204,7 @@ input[type=file] { padding: 10px; font-size: 14px; }
   <button class="fab in" id="addIn">+ Receita</button>
 </div></div>
 <div id="modal"></div>
+<script src="vendor/supabase.js"></script>
 <script>
 const CATS = ["Moradia","Alimentação","Transporte","Saúde","Educação","Lazer","Assinaturas","Dívidas e parcelas","Compras","Outros"];
 const INCOME_CATS = ["Salário","Renda extra","Vendas","Outros"];
@@ -241,7 +242,7 @@ async function seal() {
     localStorage.setItem(KEY2, JSON.stringify({ v: 2, salt: b64(salt), iv: b64(iv), ct: b64(ct) }));
   } catch (e) {}
 }
-const save = () => { seal(); };
+const save = () => { if (store) store.updatedAt = Date.now(); seal(); queueCloud(); };
 
 const MAP = [[/alug|condom|luz|energia|água|agua|internet|iptu/, "Moradia"], [/mercado|super|padaria|ifood|restaur|lanche|açougue|acougue|feira/, "Alimentação"], [/uber|99|combust|gasolina|posto|ônibus|onibus|estacion|pedágio|pedagio/, "Transporte"], [/farm|médic|medic|plano de saúde|consulta|dentista|hospital/, "Saúde"], [/escola|curso|faculdade|livro|mensalidade/, "Educação"], [/cinema|bar |viagem|show|teatro|ingresso/, "Lazer"], [/netflix|spotify|stream|assinatura|prime|disney|youtube|hbo/, "Assinaturas"], [/parcela|cartão|cartao|empréstimo|emprestimo|financ|juros/, "Dívidas e parcelas"], [/roupa|loja|shopping|amazon|magazine/, "Compras"]];
 const classify = s => { s = (s || "").toLowerCase(); const h = MAP.find(m => m[0].test(s)); return h ? h[1] : null; };
@@ -268,7 +269,7 @@ function applyRecurring() {
   return changed;
 }
 function clearExample() { store.tx = store.tx.filter(t => !t.ex); store.accounts = store.accounts.filter(a => !a.ex); store.example = false; norm(); }
-function afterOpen() { norm(); if (applyRecurring()) save(); }
+function afterOpen() { const base = store.updatedAt || 0; norm(); if (applyRecurring()) save(); cloudKick(base); }
 
 /* voz: "gastei 45 reais no mercado" */
 function parseVoice(txt) {
@@ -685,6 +686,7 @@ function viewAjustes() {
       <div class="err" id="gerr">${esc(flash)}</div>
       <div class="disc"><b>O que a senha protege:</b> os seus lançamentos ficam criptografados neste aparelho. Quem pegar o seu celular não consegue ler sem a senha.<br><b>O que ela não faz:</b> o endereço do app é aberto, então qualquer pessoa pode abrir a tela de senha, mas sem ver seus dados, que não saem do seu aparelho. Para controlar quem pode usar o app, como em um produto com assinantes, será preciso login em servidor.</div>
     </section>
+    <section class="card more" id="cloudbox">${cloudView()}</section>
     <section class="card more"><h2>Assistente Claude</h2>
       <div class="muted">Conecte o seu servidor para ter análises do Claude e leitura de foto de nota. Veja o passo a passo no arquivo SERVIDOR.md do repositório. O código fica guardado criptografado neste aparelho.</div>
       <form id="aiCfg" class="more" novalidate>
@@ -718,6 +720,7 @@ function render() {
   const body = tab === "resumo" ? viewResumo(c, prev, rate) : tab === "dicas" ? viewDicas(c, prev) : tab === "lanc" ? viewLanc(c) : tab === "plano" ? viewPlano(c) : viewAjustes();
   app.innerHTML = `${topbar()}
     ${!store.example && store.tx.length && Date.now() - store.lastBackup > 7 * 864e5 ? `<div class="banner"><span>${store.lastBackup ? "Faz mais de 7 dias do último backup." : "Você ainda não fez backup dos seus dados."}</span><button id="bkNow">Baixar agora</button></div>` : ""}
+    <div id="cloudbanner">${cloudBanner()}</div>
     ${store.example ? `<div class="banner"><span>Estes são dados de exemplo. Apague para começar com os seus.</span><button id="clearEx">Apagar exemplos</button></div>` : ""}
     <div class="balance"><div class="in">
       <div class="head"><div style="min-width:0"><div class="label">Saldo do mês</div><div class="big num ${c.bal < 0 ? "neg" : ""}">${c.bal < 0 ? "−" : ""}${brl(Math.abs(c.bal))}</div></div>${ring(rate)}</div>
@@ -826,6 +829,7 @@ function openBaixa(id) {
 function lock() {
   if (mode !== "app" || !key) return;
   key = null; store = null; salt = null; flash = ""; armed = null; tab = "resumo"; aiChat = []; aiErr = "";
+  clearTimeout(cloud.timer); cloud.hold = false; cloud.remote = null; cloud.state = "idle"; cloud.msg = "";
   $("modal").innerHTML = ""; mode = "lock"; render();
 }
 function startIdle() { clearTimeout(idleT); if (mode === "app" && key) idleT = setTimeout(lock, 5 * 60 * 1000); }
@@ -874,7 +878,7 @@ document.addEventListener("submit", async e => {
     const pw = $("c-pw").value, pw2 = $("c-pw2").value;
     if (pw.length < MIN_PW) { flash = "A nova senha precisa ter pelo menos " + MIN_PW + " caracteres."; return setErr(flash); }
     if (pw !== pw2) { flash = "As duas senhas não são iguais."; return setErr(flash); }
-    salt = crypto.getRandomValues(new Uint8Array(16)); key = await deriveKey(pw, salt); await seal();
+    salt = crypto.getRandomValues(new Uint8Array(16)); key = await deriveKey(pw, salt); store.updatedAt = Date.now(); await seal(); queueCloud();
     flash = "Senha trocada. Use a nova senha na próxima vez."; render();
   } else if (id === "reserveForm") {
     store.reserve = parseMoney($("r-val").value); save(); render();
@@ -1004,6 +1008,137 @@ document.addEventListener("change", e => {
     });
   }
 });
+
+/* ---------- conta e nuvem (Supabase) ---------- */
+/* A chave abaixo é a chave pública (publishable) do Supabase. Ela pode ficar no código:
+   quem protege os dados são as regras de segurança por usuário do banco (RLS). */
+const SB_URL = "https://twxrtvapkhvcuebswajp.supabase.co", SB_KEY = "sb_publishable_oKdr0bMPOSnQq6Z6oTeXjg_HAKrc0xl";
+const sb = window.supabase ? window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey: "lancafacil.auth" } }) : null;
+const cloud = { user: null, state: "idle", msg: "", last: 0, hold: false, remote: null, pulling: false, pushing: false, timer: 0, lastPull: 0 };
+const hhmm = t => new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+function cloudErr(e) {
+  const m = String((e && (e.message || e.error_description)) || e || "");
+  if (/Invalid login credentials/i.test(m)) return "E-mail ou senha da conta incorretos.";
+  if (/already registered|already been registered/i.test(m)) return "Este e-mail já tem conta. Use Entrar.";
+  if (/not confirmed/i.test(m)) return "Confirme o e-mail antes de entrar. Veja a caixa de entrada e o spam.";
+  if (/at least \d+ char|weak|password should/i.test(m)) return "A senha da conta precisa ter pelo menos 6 caracteres.";
+  if (/valid email|invalid format|Unable to validate email/i.test(m)) return "Confira o e-mail digitado.";
+  if (/rate limit|too many|429/i.test(m)) return "Muitas tentativas. Espere alguns minutos e tente de novo.";
+  if ((e && e.code === "23514") || /tamanho_maximo/.test(m)) return "Seus dados passaram do limite de 3 MB da nuvem.";
+  if (/Failed to fetch|NetworkError|Load failed|network/i.test(m)) return "Sem conexão com a nuvem. Tente de novo quando tiver internet.";
+  return "Não foi possível falar com a nuvem agora.";
+}
+function cloudBanner() { return cloud.state === "newer" ? `<div class="banner"><span>Há dados mais novos na nuvem.</span><button data-tab="ajustes">Ver</button></div>` : ""; }
+function cloudView() {
+  const head = `<h2>Conta e nuvem</h2>`;
+  const priv = `<div class="disc"><b>O que vai para a nuvem:</b> uma cópia dos seus dados já criptografada com a senha do app. O servidor guarda só o texto cifrado e não consegue ler seus lançamentos. Se você esquecer a senha do app, nem a nuvem recupera.</div>`;
+  if (!sb) return head + `<div class="muted">O módulo da nuvem não carregou. Abra o app com internet uma vez e recarregue a página.</div>`;
+  if (!CAN_CRYPTO || !key) return head + `<div class="alert">A nuvem só funciona com a senha do app ativa.</div>`;
+  if (!cloud.user) return head + `<div class="muted">Entre para guardar uma cópia na nuvem e abrir seus dados em outro aparelho. A conta tem uma senha própria, diferente da senha do app.</div>
+    <form id="cloudIn" class="more" novalidate>
+      <label>E-mail<input id="cl-mail" type="email" autocomplete="email" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      ${pwField("cl-pw", "Senha da conta (mínimo 6 caracteres)", "current-password")}
+      <div class="two"><button class="save" type="submit" style="height:46px">Entrar</button><button class="ghost" type="button" id="cloudUp">Criar conta</button></div>
+    </form><div class="err" id="cloudmsg">${esc(cloud.msg)}</div>${priv}`;
+  const st = cloud.state === "sync" ? `<span class="chip att">Sincronizando…</span>` : cloud.state === "err" ? `<span class="chip att">Falha ao sincronizar</span>` : cloud.state === "newer" ? `<span class="chip att">Há dados mais novos na nuvem</span>` : `<span class="chip ok">${cloud.last ? "Sincronizado em " + hhmm(cloud.last) : "Conectado"}</span>`;
+  let mid = "";
+  if (cloud.state === "newer" && cloud.remote) mid = `<div class="alert">A nuvem tem dados de ${hhmm(cloud.remote.at)}, mais novos que os deste aparelho. Restaurar substitui os dados daqui. Se houver algo importante só neste aparelho, baixe um backup em "Backup" antes. Para restaurar, digite a senha do app que protegia os dados da nuvem.</div>${pwField("cl-bkpw", "Senha do app usada nesses dados", "current-password")}<button class="save" id="cloudGet" style="height:46px">Restaurar dados da nuvem</button><button class="ghost" id="cloudKeep">Manter os deste aparelho e enviar para a nuvem</button>`;
+  return head + `<div class="muted">Conta: <b>${esc(cloud.user.email || "")}</b></div><div>${st}</div>${mid}<div class="err" id="cloudmsg">${esc(cloud.msg)}</div>
+    <div class="two"><button class="ghost" id="cloudNow">Sincronizar agora</button><button class="ghost" id="cloudOut">Sair da conta</button></div>${priv}`;
+}
+function paintCloud() {
+  const keep = {}; ["cl-mail", "cl-pw", "cl-bkpw"].forEach(i => { const el = $(i); if (el) keep[i] = el.value; });
+  const el = $("cloudbox"); if (el) { el.innerHTML = cloudView(); Object.keys(keep).forEach(i => { const f = $(i); if (f) f.value = keep[i]; }); }
+  const b = $("cloudbanner"); if (b) b.innerHTML = cloudBanner();
+}
+function cloudMsg(state, msg) { cloud.state = state; cloud.msg = msg || ""; paintCloud(); }
+function cloudKick(base) { if (sb && cloud.user && key && store) cloudPull(base); }
+function queueCloud() {
+  if (!sb || !cloud.user || !key) return;
+  clearTimeout(cloud.timer);
+  cloud.timer = setTimeout(() => { if (cloud.pushing || cloud.pulling) return queueCloud(); cloudPush(); }, 4000);
+}
+async function cloudPull(base) {
+  if (!sb || !cloud.user || !key || !store || cloud.pulling) return;
+  cloud.pulling = true; cloud.lastPull = Date.now(); cloudMsg("sync", "");
+  try {
+    const { data, error } = await sb.from("dados").select("conteudo,atualizado_em").eq("user_id", cloud.user.id).maybeSingle();
+    if (error) throw error;
+    if (!store) throw new Error("bloqueado");
+    const local = base !== undefined ? base : (store.updatedAt || 0);
+    if (!data) { cloud.hold = false; cloud.remote = null; cloud.pulling = false; await cloudPush(true); return; }
+    const remote = Date.parse(data.atualizado_em) || 0;
+    cloud.remote = { obj: data.conteudo, at: remote };
+    if (remote > local + 1000) { cloud.hold = true; cloudMsg("newer", ""); }
+    else { cloud.hold = false; if ((store.updatedAt || 0) > remote + 1000) { cloud.pulling = false; await cloudPush(true); return; } cloud.last = Date.now(); cloudMsg("ok", ""); }
+  } catch (e) { cloudMsg("err", cloudErr(e)); }
+  cloud.pulling = false;
+}
+async function cloudPush(force) {
+  if (!sb || !cloud.user || !key || !store || cloud.pushing || (cloud.hold && !force)) return;
+  cloud.pushing = true; cloudMsg("sync", "");
+  try {
+    const st = store;
+    if (!st.updatedAt) { st.updatedAt = Date.now(); await seal(); }
+    const raw = localStorage.getItem(KEY2); if (!raw) throw new Error("sem dados locais");
+    const rev = st.updatedAt;
+    const { error } = await sb.from("dados").upsert({ user_id: cloud.user.id, conteudo: JSON.parse(raw), versao: 2, atualizado_em: new Date(rev).toISOString() }, { onConflict: "user_id" });
+    if (error) throw error;
+    cloud.last = Date.now(); cloud.hold = false; cloud.remote = null; cloudMsg("ok", "");
+  } catch (e) { cloudMsg("err", cloudErr(e)); }
+  cloud.pushing = false;
+}
+async function cloudAuth(signup) {
+  const mail = $("cl-mail").value.trim(), pw = $("cl-pw").value, out = $("cloudmsg");
+  if (!mail || !pw) { out.textContent = "Informe o e-mail e a senha da conta."; return; }
+  out.textContent = signup ? "Criando a conta…" : "Entrando…";
+  try {
+    if (signup) {
+      const { data, error } = await sb.auth.signUp({ email: mail, password: pw, options: { emailRedirectTo: location.origin + location.pathname } });
+      if (error) throw error;
+      if (!data.session) { cloud.msg = "Enviamos um e-mail de confirmação. Toque no link, volte aqui e toque em Entrar."; paintCloud(); }
+    } else {
+      const { error } = await sb.auth.signInWithPassword({ email: mail, password: pw });
+      if (error) throw error;
+    }
+  } catch (e) { const o = $("cloudmsg"); if (o) o.textContent = cloudErr(e); }
+}
+async function cloudGet() {
+  const f = $("cl-bkpw"), out = $("cloudmsg"), r = cloud.remote; if (!r || !f || !out) return;
+  out.textContent = "Abrindo os dados da nuvem…";
+  let st;
+  try {
+    const o = r.obj, k = await deriveKey(f.value, unb64(o.salt));
+    st = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(o.iv) }, k, unb64(o.ct))));
+    if (!Array.isArray(st.tx)) throw 0;
+  } catch (_) { out.textContent = "Senha incorreta para os dados da nuvem."; return; }
+  store = st; norm(); applyRecurring(); store.updatedAt = r.at; await seal();
+  cloud.hold = false; flash = "Dados da nuvem restaurados."; render();
+  cloudPush(true);
+}
+if (sb) {
+  sb.auth.getSession().then(({ data }) => { cloud.user = data.session ? data.session.user : null; paintCloud(); cloudKick(); }).catch(() => {});
+  sb.auth.onAuthStateChange((ev, session) => {
+    cloud.user = session ? session.user : null;
+    if (cloud.user) cloud.msg = ""; else { cloud.hold = false; cloud.remote = null; cloud.state = "idle"; }
+    paintCloud();
+    if (ev === "SIGNED_IN") setTimeout(() => cloudKick(), 0);
+  });
+  document.addEventListener("submit", e => { if (e.target.id === "cloudIn") cloudAuth(false); });
+  document.addEventListener("click", async e => {
+    const t = e.target.closest("button"); if (!t) return;
+    if (t.id === "cloudUp") cloudAuth(true);
+    else if (t.id === "cloudOut") { await sb.auth.signOut(); }
+    else if (t.id === "cloudNow") { await cloudPull(); if (!cloud.hold) await cloudPush(true); }
+    else if (t.id === "cloudGet") cloudGet();
+    else if (t.id === "cloudKeep") {
+      if (!t.dataset.sure) { t.dataset.sure = "1"; t.textContent = "Toque de novo para substituir a nuvem"; return; }
+      store.updatedAt = Date.now(); await seal(); cloud.hold = false; await cloudPush(true);
+    }
+  });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && mode === "app" && cloud.user && key && Date.now() - cloud.lastPull > 30000) cloudPull(); });
+  addEventListener("online", () => queueCloud());
+}
 
 /* ---------- início ---------- */
 (function boot() {
