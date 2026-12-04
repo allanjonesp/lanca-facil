@@ -193,18 +193,25 @@ input[type=file] { padding: 10px; font-size: 14px; }
 .acc.total { border-top: 1px dashed var(--line); }
 .fc { border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 4px; font-size: 14px; }
 .fc .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .12em; }
+.verdict { gap: 10px; border-width: 2px; }
+.vtag { display: inline-block; align-self: flex-start; border-radius: 10px; padding: 4px 12px; font-family: var(--font-display); font-weight: 700; font-size: 15px; }
+.why { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 14px; }
+.cx { display: grid; gap: 6px; border-top: 1px solid var(--line); padding-top: 12px; }
+.cx:first-of-type { border-top: 0; padding-top: 0; }
+.tabs.sub { margin-top: -2px; }
+.sync { font-size: 11.5px; color: var(--muted); letter-spacing: .02em; }
 .aitxt { font-size: 14.5px; line-height: 1.55; }
 .tabs button { font-size: 12.5px; padding: 9px 0; }
 .tabs { grid-template-columns: repeat(5, 1fr); gap: 2px; }
 </style>
 </head><body>
+<script src="config.js"></script>
 <div class="wrap" id="app"></div>
 <div class="bottom" id="bottom" hidden><div class="inner">
   <button class="fab out" id="addOut">− Despesa</button>
   <button class="fab in" id="addIn">+ Receita</button>
 </div></div>
 <div id="modal"></div>
-<script src="vendor/supabase.js"></script>
 <script>
 const CATS = ["Moradia","Alimentação","Transporte","Saúde","Educação","Lazer","Assinaturas","Dívidas e parcelas","Compras","Outros"];
 const INCOME_CATS = ["Salário","Renda extra","Vendas","Outros"];
@@ -235,6 +242,7 @@ async function deriveKey(pw, saltBytes) {
   return crypto.subtle.deriveKey({ name: "PBKDF2", salt: saltBytes, iterations: ITER, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 async function seal() {
+  if (CLOUD) return;
   try {
     if (!key) { localStorage.setItem(KEY1, JSON.stringify(store)); return; }
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -242,7 +250,7 @@ async function seal() {
     localStorage.setItem(KEY2, JSON.stringify({ v: 2, salt: b64(salt), iv: b64(iv), ct: b64(ct) }));
   } catch (e) {}
 }
-const save = () => { if (store) store.updatedAt = Date.now(); seal(); queueCloud(); };
+const save = () => { if (CLOUD) cloudSave(); else seal(); };
 
 const MAP = [[/alug|condom|luz|energia|água|agua|internet|iptu/, "Moradia"], [/mercado|super|padaria|ifood|restaur|lanche|açougue|acougue|feira/, "Alimentação"], [/uber|99|combust|gasolina|posto|ônibus|onibus|estacion|pedágio|pedagio/, "Transporte"], [/farm|médic|medic|plano de saúde|consulta|dentista|hospital/, "Saúde"], [/escola|curso|faculdade|livro|mensalidade/, "Educação"], [/cinema|bar |viagem|show|teatro|ingresso/, "Lazer"], [/netflix|spotify|stream|assinatura|prime|disney|youtube|hbo/, "Assinaturas"], [/parcela|cartão|cartao|empréstimo|emprestimo|financ|juros/, "Dívidas e parcelas"], [/roupa|loja|shopping|amazon|magazine/, "Compras"]];
 const classify = s => { s = (s || "").toLowerCase(); const h = MAP.find(m => m[0].test(s)); return h ? h[1] : null; };
@@ -251,6 +259,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let imp = null, pendingBk = null, aiChat = [], aiBusy = false, aiErr = "", aiConfirm = false;
 
 function norm() { store.budgets = store.budgets || {}; store.recurring = store.recurring || []; store.lastBackup = store.lastBackup || 0; store.reserve = store.reserve || 0; store.ai = store.ai || { url: "", code: "" };
+  store.caixinhas = store.caixinhas || []; store.cxmov = store.cxmov || []; store.reflex = store.reflex || []; store.roundup = store.roundup || { on: false, step: 100, cx: "" };
   if (!Array.isArray(store.accounts) || !store.accounts.length) store.accounts = [{ id: "main", name: "Conta principal", type: ACC_TYPES[0], opening: 0 }]; }
 const daysIn = (y, m) => new Date(y, m, 0).getDate();
 function applyRecurring() {
@@ -269,7 +278,7 @@ function applyRecurring() {
   return changed;
 }
 function clearExample() { store.tx = store.tx.filter(t => !t.ex); store.accounts = store.accounts.filter(a => !a.ex); store.example = false; norm(); }
-function afterOpen() { const base = store.updatedAt || 0; norm(); if (applyRecurring()) save(); cloudKick(base); }
+function afterOpen() { norm(); const a = applyRecurring(), b = applyAportes(); if (a || b) save(); }
 
 /* voz: "gastei 45 reais no mercado" */
 function parseVoice(txt) {
@@ -380,7 +389,504 @@ function resizeImage(file) {
     img.onerror = rej; img.src = u; });
 }
 
+/* ---------- conta na nuvem (Supabase) ---------- */
+const CFG = window.LF_CONFIG || {};
+const CLOUD = !!(CFG.supabaseUrl && CFG.supabaseKey);
+const PINK = "lancafacil.pin", PINFAIL = "lancafacil.pinfail", LASTUID = "lancafacil.lastuid";
+let sb = null, user = null, remoteVer = null, pushT = 0, pushing = false, dirty = false, syncState = "", authView = "login", authMsg = "", recovery = false, offlineMode = false;
+const CK = id => "lancafacil.cloud." + id;
+const hasPin = () => { try { return !!localStorage.getItem(PINK); } catch (_) { return false; } };
+const canLock = () => CLOUD ? hasPin() : !!key;
+function setSync(t) { syncState = t; const el = $("sync"); if (el) el.textContent = t; }
+function loadScript(src) { return new Promise((res, rej) => { const el = document.createElement("script"); el.src = src; el.onload = res; el.onerror = rej; document.head.appendChild(el); }); }
+function emptyStore() { return { example: false, reserve: 0, budgets: {}, recurring: [], lastBackup: 0, tx: [], accounts: [] }; }
+function readCache(id) { try { return JSON.parse(localStorage.getItem(CK(id))); } catch (_) { return null; } }
+function writeCache(pending) { try { if (user) { localStorage.setItem(CK(user.id), JSON.stringify({ store, pending: !!pending, email: user.email })); localStorage.setItem(LASTUID, user.id); } } catch (_) {} }
+function authErr(e) {
+  const m = String((e && e.message) || e || "");
+  if (/invalid login/i.test(m)) return "E-mail ou senha incorretos.";
+  if (/not confirmed/i.test(m)) return "Confirme o seu e-mail primeiro. Procure a mensagem na caixa de entrada ou no spam.";
+  if (/already registered|already been registered/i.test(m)) return "Este e-mail já tem conta. Use Entrar ou Esqueci a senha.";
+  if (/rate limit|too many|security purposes/i.test(m)) return "Muitas tentativas. Aguarde alguns minutos e tente de novo.";
+  if (/password.*(short|least|weak)/i.test(m)) return "A senha é curta ou fraca demais. Use 8 ou mais caracteres.";
+  if (/same.*password|different from the old/i.test(m)) return "A nova senha precisa ser diferente da anterior.";
+  if (/fetch|network|failed/i.test(m)) return "Sem conexão com o servidor. Confira a internet.";
+  return "Não foi possível concluir. Tente de novo.";
+}
+function mergeStores(r, l) {
+  const del = new Set([...(r.del || []), ...(l.del || [])]), byId = new Map();
+  const uni2 = (a, b) => { const m = new Map(); [...(a || []), ...(b || [])].forEach(x => { if (!del.has(x.id)) m.set(x.id, x); }); return [...m.values()]; };
+  [...(r.tx || []), ...(l.tx || [])].forEach(t => { if (!del.has(t.id)) byId.set(t.id, t); });
+  const uni = (a, b) => { const m = new Map(); [...(a || []), ...(b || [])].forEach(x => m.set(x.id, x)); return [...m.values()]; };
+  return { ...r, tx: [...byId.values()], accounts: uni(r.accounts, l.accounts), recurring: uni(r.recurring, l.recurring), caixinhas: uni2(r.caixinhas, l.caixinhas), cxmov: uni2(r.cxmov, l.cxmov), reflex: uni2(r.reflex, l.reflex), roundup: l.roundup || r.roundup, budgets: { ...(r.budgets || {}), ...(l.budgets || {}) }, reserve: l.reserve || r.reserve || 0, lastBackup: Math.max(r.lastBackup || 0, l.lastBackup || 0), ai: (l.ai && l.ai.url) ? l.ai : r.ai, del: [...del].slice(-500), example: false };
+}
+function cloudSave() { writeCache(true); setSync("Salvando…"); clearTimeout(pushT); pushT = setTimeout(cloudPush, 1200); }
+async function cloudPush() {
+  if (!sb || !user || !store) { setSync("Sem conexão: salvo neste aparelho"); return; }
+  if (pushing) { dirty = true; return; }
+  pushing = true;
+  try {
+    do {
+      dirty = false; let ok = false;
+      if (remoteVer == null) {
+        const { error } = await sb.from("dados").insert({ user_id: user.id, conteudo: store, versao: 1 });
+        if (!error) { remoteVer = 1; ok = true; } else if (error.code !== "23505") throw error;
+      } else {
+        const { data, error } = await sb.from("dados").update({ conteudo: store, versao: remoteVer + 1, atualizado_em: new Date().toISOString() }).eq("user_id", user.id).eq("versao", remoteVer).select("versao");
+        if (error) throw error;
+        if (data && data.length) { remoteVer += 1; ok = true; }
+      }
+      if (!ok) {
+        const { data, error } = await sb.from("dados").select("conteudo,versao").eq("user_id", user.id).maybeSingle();
+        if (error) throw error;
+        if (data) { store = mergeStores(data.conteudo, store); norm(); remoteVer = data.versao; dirty = true; if (mode === "app") render(); }
+      }
+    } while (dirty);
+    writeCache(false); setSync("Sincronizado");
+  } catch (e) { writeCache(true); setSync("Sem conexão: salvo neste aparelho"); }
+  pushing = false;
+}
+async function cloudPull() {
+  if (!sb || !user || pushing || dirty || !store) return;
+  try {
+    const { data } = await sb.from("dados").select("conteudo,versao").eq("user_id", user.id).maybeSingle();
+    if (data && data.versao > (remoteVer || 0)) { store = data.conteudo; norm(); remoteVer = data.versao; writeCache(false); setSync("Sincronizado"); if (mode === "app") render(); }
+  } catch (_) {}
+}
+addEventListener("online", () => { if (CLOUD && store) cloudPush(); });
+function findLegacy() { let k1 = null, k2 = false; try { const o = JSON.parse(localStorage.getItem(KEY1)); if (o && Array.isArray(o.tx) && o.tx.length) k1 = o; } catch (_) {} try { k2 = !!localStorage.getItem(KEY2); } catch (_) {} return { k1, k2, found: !!k1 || k2 }; }
+function openApp() { ym = today().slice(0, 7); tab = "resumo"; afterOpen(); mode = hasPin() ? "pin" : "app"; startIdle(); render(); }
+async function enterApp() {
+  mode = "boot"; render();
+  const cache = readCache(user.id);
+  let remote = null;
+  try { const { data, error } = await sb.from("dados").select("conteudo,versao").eq("user_id", user.id).maybeSingle(); if (error) throw error; remote = data; }
+  catch (_) {
+    if (cache) { store = cache.store; norm(); remoteVer = null; offlineMode = true; setSync("Sem conexão: salvo neste aparelho"); return openApp(); }
+    authView = "login"; authMsg = "Não consegui carregar seus dados. Confira a internet e tente de novo."; mode = "auth"; return render();
+  }
+  if (remote) {
+    store = remote.conteudo; remoteVer = remote.versao; norm();
+    if (cache && cache.pending) { store = mergeStores(store, cache.store); norm(); cloudSave(); } else setSync("Sincronizado");
+    return openApp();
+  }
+  if (findLegacy().found) { mode = "migrate"; return render(); }
+  store = emptyStore(); norm(); remoteVer = null; await cloudPush(); openApp();
+}
+async function cloudBoot() {
+  mode = "boot"; render();
+  recovery = /type=recovery/.test(location.hash);
+  try { await loadScript("vendor/supabase.js"); sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } }); }
+  catch (_) {
+    let id = null; try { id = localStorage.getItem(LASTUID); } catch (__) {}
+    const c = id && readCache(id);
+    if (c) { user = { id, email: c.email }; store = c.store; norm(); offlineMode = true; setSync("Sem conexão: salvo neste aparelho"); return openApp(); }
+    authMsg = "Sem conexão. Entre pela primeira vez com a internet ligada."; mode = "auth"; return render();
+  }
+  sb.auth.onAuthStateChange((ev) => { if (ev === "PASSWORD_RECOVERY") { recovery = true; mode = "auth"; authView = "newpw"; render(); } });
+  const { data } = await sb.auth.getSession();
+  if (recovery && data.session) { user = data.session.user; mode = "auth"; authView = "newpw"; return render(); }
+  if (data.session) { user = data.session.user; try { history.replaceState(null, "", location.pathname); } catch (_) {} return enterApp(); }
+  mode = "auth"; authView = "login"; render();
+}
+async function pinHash(pin, saltB64) {
+  const base = await crypto.subtle.importKey("raw", enc.encode(pin), "PBKDF2", false, ["deriveBits"]);
+  return b64(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: unb64(saltB64), iterations: 100000, hash: "SHA-256" }, base, 256));
+}
+function pinFail() { try { return JSON.parse(localStorage.getItem(PINFAIL)) || { n: 0, until: 0 }; } catch (_) { return { n: 0, until: 0 }; } }
+
+function authView_() {
+  const logo = `<div class="logo">${LOGO}</div>`, msg = `<div class="err" id="gerr">${esc(authMsg)}</div>`;
+  const em = `<label>E-mail<input id="a-email" type="email" autocomplete="email" autocapitalize="off" spellcheck="false" inputmode="email"></label>`;
+  if (authView === "signup") return `<div class="gate">${logo}<div><h1>Criar conta</h1><p>Seus dados ficam guardados na nuvem, ligados ao seu e-mail, e você acessa de qualquer aparelho.</p></div>
+    <form id="authSignup" class="more" novalidate>${em}${pwField("a-pw", "Senha (mínimo 8 caracteres)", "new-password")}${pwField("a-pw2", "Repita a senha", "new-password")}${msg}<button class="save" type="submit" id="gbtn">Criar conta</button></form>
+    <div><button class="link" data-auth="login">Já tenho conta</button></div></div>`;
+  if (authView === "forgot") return `<div class="gate">${logo}<div><h1>Recuperar senha</h1><p>Digite o e-mail da sua conta. Enviaremos um link para criar uma senha nova.</p></div>
+    <form id="authForgot" class="more" novalidate>${em}${msg}<button class="save" type="submit" id="gbtn">Enviar link</button></form>
+    <div><button class="link" data-auth="login">Voltar para entrar</button></div></div>`;
+  if (authView === "newpw") return `<div class="gate">${logo}<div><h1>Nova senha</h1><p>Crie a nova senha da sua conta.</p></div>
+    <form id="authNewPw" class="more" novalidate>${pwField("a-pw", "Nova senha (mínimo 8 caracteres)", "new-password")}${pwField("a-pw2", "Repita a senha", "new-password")}${msg}<button class="save" type="submit" id="gbtn">Salvar senha e entrar</button></form></div>`;
+  return `<div class="gate">${logo}<div><h1>Lança Fácil</h1><p>Entre com o seu e-mail e senha.</p></div>
+    <form id="authLogin" class="more" novalidate>${em}${pwField("a-pw", "Senha", "current-password")}${msg}<button class="save" type="submit" id="gbtn">Entrar</button></form>
+    <div><button class="link" data-auth="forgot">Esqueci a senha</button> <button class="link" data-auth="signup">Criar conta</button></div></div>`;
+}
+function migrateView() {
+  const lg = findLegacy();
+  return `<div class="gate"><div class="logo">${LOGO}</div><div><h1>Dados deste aparelho</h1><p>Encontrei lançamentos guardados neste aparelho. Quer enviar para a sua conta?</p></div>
+    <form id="migrate" class="more" novalidate>${lg.k2 ? pwField("m-pw", "Senha que você usava antes neste aparelho", "current-password") : ""}<div class="err" id="gerr"></div><button class="save" type="submit" id="gbtn">Enviar para a minha conta</button></form>
+    <button class="ghost" id="migSkip">Começar do zero</button>
+    <div class="disc">Os dados antigos continuam neste aparelho até você enviar. Depois do envio, eles são apagados daqui, e ficam só na conta.</div></div>`;
+}
+function pinView() {
+  return `<div class="gate"><div class="logo">${LOGO}</div><div><h1>Lança Fácil</h1><p>Digite o seu PIN para abrir.</p></div>
+    <form id="pinForm" class="more" novalidate><label>PIN<input id="p-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><div class="err" id="gerr"></div><button class="save" type="submit" id="gbtn">Abrir</button></form>
+    <div><button class="link" data-act="signout">Esqueci o PIN (sair da conta)</button></div></div>`;
+}
+function cloudSecurity() {
+  return `<section class="card more"><h2>Conta e segurança</h2>
+    <div class="muted">Conectado como <b>${esc(user ? user.email || "" : "")}</b>. <span id="sync2">${esc(syncState)}</span></div>
+    <form id="chgpwCloud" class="more" novalidate>${pwField("c-pw", "Nova senha da conta", "new-password")}${pwField("c-pw2", "Repita a nova senha", "new-password")}<button class="ghost" type="submit">Trocar senha da conta</button></form>
+    <div class="muted"><b>Bloqueio de tela (PIN).</b> ${hasPin() ? "Ativo. O app pede o PIN ao abrir, depois de 5 minutos sem uso e 1 minuto depois de você sair." : "Opcional. Um PIN de 4 a 8 números impede que alguém abra o app no seu celular desbloqueado."}</div>
+    <form id="pinSet" class="two" novalidate><label>${hasPin() ? "Novo PIN" : "PIN"}<input id="n-pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off"></label><label>Repita<input id="n-pin2" type="password" inputmode="numeric" maxlength="8" autocomplete="off"></label><button class="ghost" type="submit" style="grid-column:1/-1">${hasPin() ? "Trocar PIN" : "Ativar PIN"}</button></form>
+    ${hasPin() ? `<button class="ghost" data-act="pinoff">Desativar PIN</button><button class="ghost" data-act="lock">Bloquear agora</button>` : ""}
+    <button class="ghost" data-act="signout">Sair da conta</button>
+    <div class="err" id="gerr">${esc(flash)}</div>
+    <div class="disc"><b>Onde ficam os dados:</b> na nuvem, ligados à sua conta. As regras do banco só deixam você ler e alterar os seus. O app também guarda uma cópia neste aparelho para abrir rápido.<br><b>O que o PIN faz:</b> só esconde a tela neste aparelho. Ele não criptografa os dados.<br><b>Atenção:</b> quem administra o servidor tecnicamente tem acesso aos dados armazenados.</div>
+    <button class="ghost" data-act="wipecloud" style="color:var(--out);border-color:var(--out)">${armed === "wipecloud" ? "Toque para confirmar: apagar tudo da nuvem" : "Apagar meus dados da nuvem"}</button></section>`;
+}
+
+async function cloudSubmit(id) {
+  const val = x => ($(x) ? $(x).value : ""), setE = t => setErr(t);
+  if (id === "authLogin") {
+    const email = val("a-email").trim(), pw = val("a-pw"); if (!email || !pw) return setE("Informe e-mail e senha."), true;
+    busy(true); setE("Entrando…");
+    const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
+    if (error) { busy(false); authMsg = ""; setE(authErr(error)); return true; }
+    user = data.user; authMsg = ""; enterApp(); return true;
+  }
+  if (id === "authSignup") {
+    const email = val("a-email").trim(), pw = val("a-pw"), pw2 = val("a-pw2");
+    if (!/^\S+@\S+\.\S+$/.test(email)) return setE("Digite um e-mail válido."), true;
+    if (pw.length < 8) return setE("A senha precisa ter pelo menos 8 caracteres."), true;
+    if (pw !== pw2) return setE("As duas senhas não são iguais."), true;
+    busy(true); setE("Criando a conta…");
+    const { data, error } = await sb.auth.signUp({ email, password: pw, options: { emailRedirectTo: location.origin + location.pathname } });
+    if (error) { busy(false); setE(authErr(error)); return true; }
+    if (data.session) { user = data.session.user; enterApp(); } else { authView = "login"; authMsg = "Conta criada. Enviamos um e-mail para confirmar o seu cadastro. Depois de confirmar, volte aqui e entre."; render(); }
+    return true;
+  }
+  if (id === "authForgot") {
+    const email = val("a-email").trim(); if (!/^\S+@\S+\.\S+$/.test(email)) return setE("Digite um e-mail válido."), true;
+    busy(true); setE("Enviando…");
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    if (error && /rate|too many|security/i.test(error.message || "")) { busy(false); setE(authErr(error)); return true; }
+    authView = "login"; authMsg = "Se este e-mail tiver conta, enviamos um link para criar uma senha nova. Confira também o spam."; render(); return true;
+  }
+  if (id === "authNewPw") {
+    const pw = val("a-pw"), pw2 = val("a-pw2");
+    if (pw.length < 8) return setE("A senha precisa ter pelo menos 8 caracteres."), true;
+    if (pw !== pw2) return setE("As duas senhas não são iguais."), true;
+    busy(true); setE("Salvando…");
+    const { data, error } = await sb.auth.updateUser({ password: pw });
+    if (error) { busy(false); setE(authErr(error)); return true; }
+    recovery = false; user = data.user; try { history.replaceState(null, "", location.pathname); } catch (_) {} enterApp(); return true;
+  }
+  if (id === "migrate") {
+    const lg = findLegacy(); let old = null;
+    try {
+      if (lg.k2) { const raw = JSON.parse(localStorage.getItem(KEY2)); const k = await deriveKey(val("m-pw"), unb64(raw.salt)); old = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(raw.iv) }, k, unb64(raw.ct)))); }
+      else old = lg.k1;
+    } catch (_) { return setE("Senha incorreta. É a senha que você usava antes neste aparelho."), true; }
+    busy(true); store = old; norm(); if (store.example) { /* mantém exemplos só se o usuário nunca lançou */ }
+    remoteVer = null; await cloudPush();
+    if (remoteVer != null) { try { localStorage.removeItem(KEY1); localStorage.removeItem(KEY2); localStorage.removeItem(FAILK); } catch (_) {} flash = ""; openApp(); }
+    else { busy(false); setE("Não consegui enviar agora. Confira a internet e tente de novo."); }
+    return true;
+  }
+  if (id === "pinForm") {
+    const f = pinFail(), now = Date.now(); if (f.until > now) return setE("Aguarde " + Math.ceil((f.until - now) / 1000) + " segundos."), true;
+    let rec = null; try { rec = JSON.parse(localStorage.getItem(PINK)); } catch (_) {}
+    const ok = rec && (await pinHash(val("p-pin"), rec.salt)) === rec.hash;
+    if (ok) { try { localStorage.setItem(PINFAIL, JSON.stringify({ n: 0, until: 0 })); } catch (_) {} mode = "app"; startIdle(); render(); }
+    else { const n = f.n + 1; try { localStorage.setItem(PINFAIL, JSON.stringify({ n, until: n >= 3 ? Date.now() + Math.min(60, (n - 2) * 5) * 1000 : 0 })); } catch (_) {} setE("PIN incorreto."); const i = $("p-pin"); if (i) { i.value = ""; i.focus(); } }
+    return true;
+  }
+  if (id === "pinSet") {
+    const a = val("n-pin"), b2 = val("n-pin2");
+    if (!/^\d{4,8}$/.test(a)) { flash = "O PIN precisa ter de 4 a 8 números."; setE(flash); return true; }
+    if (a !== b2) { flash = "Os dois PINs não são iguais."; setE(flash); return true; }
+    const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+    try { localStorage.setItem(PINK, JSON.stringify({ salt, hash: await pinHash(a, salt) })); } catch (_) {}
+    flash = "PIN ativado."; startIdle(); render(); return true;
+  }
+  if (id === "chgpwCloud") {
+    const pw = val("c-pw"), pw2 = val("c-pw2");
+    if (pw.length < 8) { flash = "A senha precisa ter pelo menos 8 caracteres."; setE(flash); return true; }
+    if (pw !== pw2) { flash = "As duas senhas não são iguais."; setE(flash); return true; }
+    if (!sb) { flash = "Sem conexão com o servidor."; setE(flash); return true; }
+    const { error } = await sb.auth.updateUser({ password: pw });
+    flash = error ? authErr(error) : "Senha da conta trocada."; render(); return true;
+  }
+  return false;
+}
+async function signOutNow() {
+  try { if (sb) await sb.auth.signOut(); } catch (_) {}
+  try { if (user) localStorage.removeItem(CK(user.id)); localStorage.removeItem(LASTUID); localStorage.removeItem(PINK); localStorage.removeItem(PINFAIL); } catch (_) {}
+  user = null; store = null; remoteVer = null; aiChat = []; flash = ""; armed = null; authView = "login"; authMsg = ""; $("modal").innerHTML = ""; mode = "auth"; render();
+}
+function cloudClick(t) {
+  if (t.dataset.auth) { authView = t.dataset.auth; authMsg = ""; render(); return true; }
+  if (t.id === "migSkip") { store = emptyStore(); norm(); remoteVer = null; cloudPush().then(() => openApp()); return true; }
+  if (t.dataset.act === "signout") { signOutNow(); return true; }
+  if (t.dataset.act === "pinoff") { try { localStorage.removeItem(PINK); } catch (_) {} flash = "PIN desativado."; render(); return true; }
+  if (t.dataset.act === "wipecloud") {
+    if (armed === "wipecloud") { armed = null; (async () => { try { await sb.from("dados").delete().eq("user_id", user.id); } catch (_) {} await signOutNow(); authMsg = "Os dados foram apagados da nuvem. O cadastro (e-mail) continua; para removê-lo, peça ao administrador do app."; render(); })(); }
+    else { armed = "wipecloud"; render(); }
+    return true;
+  }
+  return false;
+}
+
+/* ---------- simulador de compras e caixinhas ---------- */
+let sim = { item: "", total: "", n: "1", rate: "", date: "", chat: "", res: null, msg: "", acc: "" };
+let sub = "dicas", cxMsg = "";
+const SEASONAL = /ipva|iptu|matr[ií]cula|material escolar|licenciamento|seguro/i;
+const addMonths = (iso, k) => { const [y, m, d] = iso.split("-").map(Number), t = new Date(y, m - 1 + k, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(Math.min(d, daysIn(t.getFullYear(), t.getMonth() + 1))).padStart(2, "0")}`; };
+const monthsApart = (a, b) => { const [y1, m1] = a.split("-").map(Number), [y2, m2] = b.split("-").map(Number); return (y2 - y1) * 12 + (m2 - m1); };
+const cxSaved = id => sum(store.cxmov.filter(m => m.cx === id), m => m.cents);
+const cxTotal = () => sum(store.cxmov, m => m.cents);
+
+function applyAportes() {
+  let ch = false; const now = today(), cur = now.slice(0, 7);
+  for (const c of store.caixinhas) {
+    const ap = c.aporte; if (!ap || !ap.on || !ap.cents) continue;
+    let m = ap.start || cur, g = 0;
+    while (m <= cur && g++ < 120) {
+      const [y, mm] = m.split("-").map(Number), date = `${m}-${String(Math.min(ap.day || 5, daysIn(y, mm))).padStart(2, "0")}`, key = c.id + ":" + m;
+      if (date <= now && !store.cxmov.some(x => x.auto === key)) { store.cxmov.push({ id: uid(), cx: c.id, date, cents: ap.cents, kind: "aporte", acc: ap.acc || store.accounts[0].id, auto: key }); ch = true; }
+      m = shift(m, 1);
+    }
+  }
+  return ch;
+}
+function roundupFor(t) {
+  const ru = store.roundup; if (!ru || !ru.on || !ru.cx || !store.caixinhas.some(c => c.id === ru.cx)) return "";
+  const troco = Math.ceil(t.cents / ru.step) * ru.step - t.cents; if (troco <= 0) return "";
+  store.cxmov.push({ id: uid(), cx: ru.cx, date: t.date, cents: troco, kind: "troco", acc: t.acc, tx: t.id });
+  return ` Troco de ${brl(troco)} guardado em ${store.caixinhas.find(c => c.id === ru.cx).name}.`;
+}
+
+/* ----- motor de simulação ----- */
+function profile() {
+  const cur = today().slice(0, 7);
+  let ms = [1, 2, 3].map(i => shift(cur, -i)).map(m => calc(m)).filter(x => x.inc > 0 || x.out > 0);
+  if (!ms.length) ms = [calc(cur)].filter(x => x.inc > 0 || x.out > 0);
+  const withInc = ms.filter(x => x.inc > 0), nm = Math.max(1, ms.length);
+  const byCat = {}; ms.forEach(x => Object.entries(x.byCat).forEach(([k, v]) => { byCat[k] = (byCat[k] || 0) + v / nm; }));
+  return { months: ms.length, income: withInc.length ? Math.round(sum(withInc, x => x.inc) / withInc.length) : 0, fixed: Math.round(sum(ms, x => x.fixed) / nm), variable: Math.round(sum(ms, x => x.out - x.fixed) / nm), byCat };
+}
+const installment = (total, n, r) => { r = (r || 0) / 100; return Math.round(r > 0 ? total * r / (1 - Math.pow(1 + r, -n)) : total / n); };
+const aporteMensal = () => sum(store.caixinhas.filter(c => c.aporte && c.aporte.on), c => c.aporte.cents || 0);
+function projectBuy({ total, n, rate, date }) {
+  const pr = profile(); if (pr.income <= 0) return { nodata: true };
+  const p = installment(total, n, rate), A = aporteMensal(), start = date.slice(0, 7);
+  const startBal = sum(accBalances(start).filter(r => r.a.type !== "Cartão de crédito"), r => r.bal);
+  let bal = startBal, balNo = startBal, minBal = Infinity, minBalMonth = start, minSobra = Infinity; const rows = [], seasonal = [];
+  for (let i = 0; i < 12; i++) {
+    const m = shift(start, i), planned = sum(store.tx.filter(t => t.planned && !t.recId && t.type === "out" && t.date.startsWith(m)), t => t.cents);
+    const old = store.tx.filter(t => !t.planned && t.type === "out" && t.date.startsWith(shift(m, -12)) && SEASONAL.test((t.desc || "") + " " + t.cat));
+    const seas = sum(old, t => t.cents); old.forEach(t => seasonal.push({ m, desc: t.desc || t.cat, cents: t.cents }));
+    const out = pr.fixed + pr.variable + planned + seas, margem = pr.income - out, parc = i < n ? p : 0;
+    const apNo = A ? Math.min(A, Math.max(0, margem)) : 0, apReal = A ? Math.min(A, Math.max(0, margem - parc)) : 0;
+    bal += margem - parc - apReal; balNo += margem - apNo;
+    const sobraAfter = margem - parc - apReal;
+    rows.push({ m, margem, parc, apReal, apNo, sobraAfter, bal, balNo, red: A ? 1 - apReal / A : 0 });
+    if (i < 6) { if (bal < minBal) { minBal = bal; minBalMonth = m; } minSobra = Math.min(minSobra, sobraAfter); }
+  }
+  const margem0 = rows[0].margem, impact = margem0 > 0 ? p / margem0 : Infinity;
+  const existingPar = (pr.byCat["Dívidas e parcelas"] || 0), commit = (existingPar + p) / pr.income;
+  const worstRed = Math.max(...rows.slice(0, Math.min(n, 12)).map(r => r.red));
+  const reasons = []; let level = "g";
+  if (minBal < 0) { level = "r"; reasons.push(`O saldo projetado fica negativo em ${monthLabel(minBalMonth)} (${brl(minBal)}), o que pode levar a cheque especial ou rotativo do cartão.`); }
+  else {
+    if (A && worstRed > .5) { level = "y"; reasons.push(`Os aportes programados nas caixinhas cairiam ${pct(worstRed)} no pior mês.`); }
+    else if (A && worstRed > 0) { level = "y"; reasons.push("Os aportes programados nas caixinhas seriam reduzidos."); }
+    if (minSobra < 10000) { level = "y"; reasons.push(`A sobra mensal cairia para ${brl(Math.max(minSobra, 0))} no pior dos próximos 6 meses, abaixo do piso de segurança de R$ 100,00.`); }
+    if (impact >= .15) { level = "y"; reasons.push(`A parcela consome ${impact === Infinity ? "toda" : pct(impact)} da margem livre mensal (limite de conforto: 15%).`); }
+    if (commit > .30) { level = "y"; reasons.push(`Parcelas e dívidas somariam ${pct(commit)} da renda (referência de atenção: 30%).`); }
+  }
+  if (level === "g") reasons.push(`A parcela usa ${pct(impact)} da margem livre mensal, sem afetar as suas metas.`);
+  return { p, n, rate, total, pr, A, rows, level, reasons, impact, commit, minBal, minBalMonth, minSobra, seasonal, startBal, margem0 };
+}
+const RANK = { g: 0, y: 1, r: 2 };
+function alternatives(base, input) {
+  const out = [];
+  const opts = [3, 6, 10, 12, 18, 24].filter(k => k > input.n);
+  for (const k of opts) { const r = projectBuy({ ...input, n: k }); if (!r.nodata && RANK[r.level] < RANK[base.level]) { out.push({ kind: "parcelas", text: `Alongar para ${k}x: parcela de ${brl(r.p)} (${pct(r.impact === Infinity ? 1 : r.impact)} da margem livre). Resultado: ${r.level === "g" ? "compra tranquila" : "atenção, mas viável"}.${input.rate > 0 ? " Com juros, o total pago aumenta." : ""}` }); break; } }
+  const sob = base.rows.slice(0, 3).map(r => r.margem - r.apNo).filter(v => v > 0);
+  if (sob.length) { const avg = Math.round(sum(sob, v => v) / sob.length), ent = Math.round(input.total * .3), meses = Math.max(1, Math.ceil(ent / avg)), rest = input.total - ent, k = Math.max(input.n, 3);
+    out.push({ kind: "adiar", text: `Adiar a compra por cerca de ${meses} ${meses > 1 ? "meses" : "mês"} para juntar 30% de entrada (${brl(ent)}) com a sobra média de ${brl(avg)} (hipótese: a sobra se repete). Financiando o resto, ${brl(rest)} em ${k}x ficaria ${brl(installment(rest, k, input.rate))} por mês.` }); }
+  const need = Math.max(base.p / .15 - base.margem0, 10000 - (base.margem0 - base.p - (base.rows[0].apReal)));
+  if (need > 0 && base.level !== "g") {
+    const cats = ["Lazer", "Compras", "Assinaturas", "Outros"].map(k => [k, base.pr.byCat[k] || 0]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
+    if (cats.length) { const [k, v] = cats[0], cut = Math.min(Math.round(need), Math.round(v * .5));
+      out.push({ kind: "cortar", text: `Compensar cortando ${brl(cut)} por mês em ${k} (média atual ${brl(Math.round(v))}). ${cut < need ? `Mesmo assim, ainda faltariam ${brl(Math.round(need - cut))} por mês.` : "Isso deixa a compra mais confortável."} Estimativa.` }); }
+  }
+  return out;
+}
+function runSim() {
+  const total = parseMoney(sim.total), n = Math.max(1, Math.min(48, Number(sim.n) || 1)), rate = Number(String(sim.rate).replace(",", ".")) || 0, date = /^\d{4}-\d{2}-\d{2}$/.test(sim.date) ? sim.date : today();
+  if (!total) { sim.msg = "Informe o valor total. Ex.: 3000"; sim.res = null; return; }
+  const input = { total, n, rate, date }, r = projectBuy(input);
+  if (r.nodata) { sim.msg = "Preciso de pelo menos um mês com receitas lançadas para estimar a sua renda."; sim.res = null; return; }
+  sim.msg = ""; sim.res = { ...r, input, alts: alternatives(r, input), item: sim.item.trim() || "Compra" };
+}
+function parseChat(t) {
+  const out = { item: "", total: "", n: "1" };
+  const mv = t.match(/R\$\s*([\d.,]+)/i) || t.match(/(\d[\d.,]*)\s*(?:reais|mil)?/i);
+  if (mv) { let v = mv[1].replace(/[.,]$/, ""); v = /^\d{1,3}(\.\d{3})+(,\d+)?$/.test(v) ? v.replace(/\./g, "") : v; out.total = v; if (/\d\s*mil/i.test(t) && !/R\$/.test(t)) out.total = String(parseMoney(v) / 100 * 1000).replace(".", ","); }
+  const mn = t.match(/(\d+)\s*x\b/i) || t.match(/em\s+(\d+)\s*(?:vezes|parcelas|x)/i); if (mn) out.n = mn[1]; if (/à vista|a vista/i.test(t)) out.n = "1";
+  const mi = t.match(/(?:comprar|compro|comprando)\s+(?:um|uma|o|a)?\s*(.+?)\s+(?:de|por|a|no valor)\s*(?:R\$|\d)/i); if (mi) out.item = mi[1].trim().replace(/^./, c => c.toUpperCase());
+  return out;
+}
+
+const VERD = { g: ["Compra tranquila", "var(--in)", "var(--in-soft)"], y: ["Atenção: requer ajuste", "var(--warn)", "var(--warn-soft)"], r: ["Risco financeiro", "var(--out)", "var(--out-soft)"] };
+function viewSimular() {
+  const r = sim.res, pend = store.reflex || [];
+  const form = `<section class="card more"><h2>Posso comprar?</h2>
+    <form id="simChat" class="inline" novalidate><label style="margin:0">Pergunte em uma frase<input id="s-chat" placeholder="Consigo comprar um celular de R$ 3.000 em 10x?" autocomplete="off" value="${esc(sim.chat)}"></label><button class="ghost" type="submit" style="align-self:end;height:46px">Perguntar</button></form>
+    <div class="muted">Ou preencha abaixo:</div>
+    <form id="simForm" class="more" novalidate>
+      <label>O que você quer comprar<input id="s-item" placeholder="Ex.: Celular" autocomplete="off" value="${esc(sim.item)}"></label>
+      <div class="two"><label>Valor total (R$)<input id="s-total" inputmode="decimal" placeholder="3000" autocomplete="off" value="${esc(sim.total)}"></label>
+      <label>Parcelas<select id="s-n">${[1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 18, 24, 36].map(k => `<option value="${k}"${String(k) === String(sim.n) ? " selected" : ""}>${k === 1 ? "À vista" : k + "x"}</option>`).join("")}</select></label></div>
+      <div class="two"><label>Juros ao mês (%) <span class="muted" style="text-transform:none;letter-spacing:0">opcional</span><input id="s-rate" inputmode="decimal" placeholder="0" autocomplete="off" value="${esc(sim.rate)}"></label>
+      <label>Data prevista<input type="date" id="s-date" value="${esc(sim.date || today())}"></label></div>
+      <div class="err">${esc(sim.msg)}</div><button class="save" type="submit">Simular</button></form>
+    <div class="muted">A simulação usa a média dos seus últimos meses, as contas previstas, as parcelas e as caixinhas. A primeira parcela cai no mês da data prevista. É uma estimativa, não uma garantia.</div></section>`;
+  let res = "";
+  if (r) {
+    const v = VERD[r.level];
+    const bars = (() => { const mx = Math.max(1, ...r.rows.map(x => Math.abs(x.margem)), ...r.rows.map(x => Math.abs(x.margem - x.parc))); const base = 50, hh = 40;
+      return `<svg viewBox="0 0 320 112" role="img" aria-label="Sobra mensal antes e depois da compra">${r.rows.map((x, i) => { const a = (x.margem - x.apNo) / mx * hh, b = x.sobraAfter / mx * hh, X = 8 + i * 26;
+        return `<rect x="${X}" y="${a >= 0 ? base - a : base}" width="9" height="${Math.abs(a)}" rx="2" fill="var(--line)"/><rect x="${X + 10}" y="${b >= 0 ? base - b : base}" width="9" height="${Math.abs(b)}" rx="2" fill="${x.sobraAfter < 0 ? "var(--out)" : v[1]}"/><text x="${X + 9.5}" y="108" text-anchor="middle">${monthLabel(x.m).slice(0, 3).toLowerCase()}</text>`; }).join("")}<line x1="4" x2="316" y1="${base}" y2="${base}" stroke="var(--muted)" stroke-width=".6"/></svg>`; })();
+    const apMin = r.A ? Math.min(...r.rows.slice(0, Math.min(r.n, 12)).map(x => x.apReal)) : 0;
+    const seas = r.seasonal.length ? r.seasonal.map(s => `<li>${monthLabel(s.m)}: ${esc(s.desc)}, cerca de ${brl(s.cents)} (valor do ano passado)</li>`).join("") : "";
+    res = `<section class="card verdict" style="border-color:${v[1]}"><div class="vtag" style="background:${v[2]};color:${v[1]}">${v[0]}</div>
+        <h2 style="text-transform:none;letter-spacing:0;font-size:18px;color:var(--ink)">${esc(r.item)}: ${r.n === 1 ? "à vista" : r.n + "x de " + brl(r.p)}${r.rate > 0 ? ` (total ${brl(r.p * r.n)})` : ""}</h2>
+        <ul class="why">${r.reasons.map(x => `<li>${esc(x)}</li>`).join("")}</ul></section>
+      <section class="card"><h2>1. Comprometimento da renda</h2><div class="muted">Renda mensal estimada: ${brl(r.pr.income)}. Gastos médios: ${brl(r.pr.fixed + r.pr.variable)} (${brl(r.pr.fixed)} fixos e ${brl(r.pr.variable)} variáveis). Margem livre antes da compra: ${brl(r.margem0)}.</div>
+        <div class="cat"><div class="row"><span>Parcela sobre a renda</span><b class="num">${pct(r.p / r.pr.income)}</b></div><div class="bar"><i style="width:${Math.min(100, r.p / r.pr.income * 100)}%;background:${v[1]}"></i></div></div>
+        <div class="cat"><div class="row"><span>Parcela sobre a margem livre</span><b class="num">${r.impact === Infinity ? "sem margem" : pct(r.impact)}</b></div><div class="bar"><i style="width:${Math.min(100, (r.impact === Infinity ? 1 : r.impact) * 100)}%;background:${v[1]}"></i></div></div>
+        <div class="muted">Com parcelas e dívidas já lançadas: ${pct(r.commit)} da renda. Atenção acima de 30%.</div></section>
+      <section class="card chart"><h2>2. Projeção dos próximos 12 meses</h2>${bars}
+        <div class="key"><span><i style="background:var(--line)"></i>Sobra sem a compra</span><span><i style="background:${v[1]}"></i>Sobra com a compra</span></div>
+        <div class="muted">Menor saldo acumulado nos 6 primeiros meses: ${brl(r.minBal)}${r.startBal ? ` (saldo inicial nas contas: ${brl(r.startBal)})` : ""}. Menor sobra mensal: ${brl(r.minSobra)}. Estimativa a partir da média dos seus últimos meses.</div></section>
+      <section class="card"><h2>3. Impacto nas metas</h2>${r.A ? `<div class="muted">Aporte programado nas caixinhas: ${brl(r.A)} por mês. Com a compra, no pior mês, o aporte seria de ${brl(apMin)}.</div>` : `<div class="muted">Você não tem aportes programados em caixinhas. Crie uma na aba Metas para o simulador proteger a sua meta.</div>`}</section>
+      <section class="card"><h2>4. Sazonalidade</h2>${seas ? `<ul class="why">${seas}</ul><div class="muted">Despesas parecidas encontradas no ano passado, como IPVA, IPTU e matrícula. Já entram na conta.</div>` : `<div class="muted">Não achei no seu histórico despesas sazonais (IPVA, IPTU, matrícula) para os próximos 12 meses. Se existirem, lance como previsão na aba Lançar.</div>`}</section>
+      ${r.alts.length ? `<section class="card"><h2>Alternativas</h2>${r.alts.map(a => `<div class="alert" style="background:var(--surface-solid);border:1px solid var(--line);color:var(--ink)">${esc(a.text)}</div>`).join("")}</section>` : ""}
+      <section class="card more"><h2>E agora?</h2>
+        <label>Conta<select id="s-acc">${accOptions(sim.acc || store.lastAcc || store.accounts[0].id)}</select></label>
+        <button class="save" data-sim="buy" style="height:46px">Registrar compra</button>
+        <button class="ghost" data-sim="goal">Criar meta de economia</button>
+        <button class="ghost" data-sim="reflex">Lembrete de reflexão (30 dias)</button>
+        <div class="muted">Registrar compra agenda as parcelas como previsão nas próximas datas. O lembrete guarda a ideia e o app avisa dentro dele, quando você abrir, que os 30 dias passaram.</div></section>`;
+  }
+  const refl = pend.length ? `<section class="card"><h2>Em reflexão</h2>${pend.map(x => { const d = Math.ceil((new Date(x.until) - new Date(today())) / 864e5); return `<div class="rec"><div><div class="d" style="font-weight:500">${esc(x.item)}</div><div class="m muted">${x.n === 1 ? "À vista" : x.n + "x"} · ${brl(x.cents)} · ${d > 0 ? "decidir em " + d + " dias (" + fmtDate(x.until) + ")" : "pronto para decidir"}</div></div><div class="acts"><button class="ghost" data-rf="sim:${x.id}" style="padding:4px 10px;font-size:13px">Simular</button><button class="del" data-rf="del:${x.id}" style="grid-column:auto">Descartar</button></div></div>`; }).join("")}</section>` : "";
+  return form + res + refl;
+}
+
+function cxCard(c) {
+  const saved = cxSaved(c.id), pctv = c.target ? saved / c.target : 0, done = c.target && saved >= c.target;
+  const ap = c.aporte && c.aporte.cents ? `${c.aporte.on ? "Aporte automático" : "Aporte sugerido (desligado)"}: ${brl(c.aporte.cents)} todo dia ${c.aporte.day || 5}` : "Sem aporte automático";
+  return `<div class="cx"><div class="row" style="display:flex;justify-content:space-between;gap:8px"><b style="font-family:var(--font-display)">${esc(c.name)}${done ? ` <span class="chip ok">Meta atingida</span>` : ""}</b><b class="num">${brl(saved)}</b></div>
+    ${c.target ? `<div class="bar"><i style="width:${Math.min(100, Math.max(2, pctv * 100))}%"></i></div><div class="muted">${pct(Math.min(1, pctv))} de ${brl(c.target)}${done ? "" : ` · faltam ${brl(c.target - saved)}`}</div>` : `<div class="muted">Sem valor de meta definido.</div>`}
+    <div class="muted">${ap}</div>
+    <div class="acts" style="justify-content:flex-start;flex-wrap:wrap"><button class="ghost" data-cx="in:${c.id}" style="padding:6px 12px">Guardar</button><button class="ghost" data-cx="out:${c.id}" style="padding:6px 12px"${saved <= 0 ? " disabled" : ""}>Retirar</button>${c.aporte && c.aporte.cents ? `<button class="ghost" data-cx="auto:${c.id}" style="padding:6px 12px">${c.aporte.on ? "Desligar aporte" : "Ligar aporte"}</button>` : ""}<button class="del ${armed === "cx" + c.id ? "sure" : ""}" data-cx="del:${c.id}" style="grid-column:auto">${armed === "cx" + c.id ? "Toque para confirmar" : "Apagar"}</button></div></div>`;
+}
+function viewMetas() {
+  const ru = store.roundup, total = cxTotal(), trocoTot = sum(store.cxmov.filter(m => m.kind === "troco"), m => m.cents);
+  return `${flash ? `<div class="info">${esc(flash)}</div>` : ""}
+    <section class="card"><h2>Guardado nas caixinhas</h2><div class="big num" style="font-size:28px;font-weight:700">${brl(total)}</div><div class="muted">Esse valor sai do saldo das contas e fica reservado. Você pode retirar quando quiser.</div></section>
+    <section class="card"><h2>Minhas caixinhas</h2>
+      ${store.caixinhas.map(cxCard).join("") || `<div class="empty">Nenhuma caixinha ainda. Crie uma para reserva de emergência, viagem ou uma compra planejada.</div>`}</section>
+    <section class="card more"><h2>Nova caixinha</h2>
+      <form id="cxForm" class="more" novalidate><label>Nome<input id="cx-name" maxlength="30" placeholder="Ex.: Reserva de emergência, Viagem" autocomplete="off"></label>
+        <div class="two"><label>Meta (R$) <span class="muted" style="text-transform:none;letter-spacing:0">opcional</span><input id="cx-target" inputmode="decimal" placeholder="5000" autocomplete="off"></label><label>Aporte por mês (R$)<input id="cx-ap" inputmode="decimal" placeholder="200" autocomplete="off"></label></div>
+        <label>Dia do aporte<select id="cx-day">${[1, 5, 10, 15, 20, 25, 28].map(d => `<option${d === 5 ? " selected" : ""}>${d}</option>`).join("")}</select></label>
+        <div class="err" id="cxerr"></div><button class="save" type="submit">Criar caixinha</button></form>
+      <button class="ghost" id="cxReserve">Criar Reserva de emergência com a meta de 6 meses</button><div class="muted">${esc(cxMsg)}</div></section>
+    <section class="card more"><h2>Arredondar o troco</h2>
+      <div class="muted">A cada despesa que você lança, o app arredonda para cima e guarda a diferença na caixinha escolhida. Ex.: compra de R$ 12,40 arredondada para R$ 13,00 guarda R$ 0,60.</div>
+      <button class="toggle" data-ru="toggle" aria-pressed="${!!(ru && ru.on)}">${ru && ru.on ? "Arredondamento ligado" : "Arredondamento desligado"}</button>
+      <div class="two"><label>Arredondar para<select data-ru="step">${[[100, "R$ 1"], [500, "R$ 5"], [1000, "R$ 10"]].map(([v, l]) => `<option value="${v}"${(ru && ru.step) === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label>Guardar em<select data-ru="cx"><option value="">Escolha</option>${store.caixinhas.map(c => `<option value="${c.id}"${(ru && ru.cx) === c.id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label></div>
+      <div class="muted">Guardado até agora por arredondamento: ${brl(trocoTot)}. Vale para despesas lançadas à mão a partir de agora.</div></section>`;
+}
+function openCxModal(kind, id) {
+  const c = store.caixinhas.find(x => x.id === id); if (!c) return; const saved = cxSaved(id);
+  $("modal").innerHTML = `<div class="scrim" id="scrim"><form class="sheet" id="cxMov" novalidate><h2>${kind === "in" ? "Guardar em" : "Retirar de"} ${esc(c.name)}</h2>
+    <div class="muted">Guardado agora: ${brl(saved)}</div>
+    <label>Valor (R$)<input class="amount" id="mv-val" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>
+    <label>${kind === "in" ? "Sai da conta" : "Volta para a conta"}<select id="mv-acc">${accOptions(store.lastAcc || store.accounts[0].id)}</select></label>
+    <div class="err" id="err"></div><button class="save" type="submit">Confirmar</button><button class="ghost" type="button" id="cancel">Cancelar</button></form></div>`;
+  cxMovCtx = { kind, id };
+  $("cancel").onclick = () => { $("modal").innerHTML = ""; };
+  $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
+  setTimeout(() => $("mv-val").focus(), 50);
+}
+let cxMovCtx = null;
+function reflexAlerts() {
+  const due = (store.reflex || []).filter(x => x.until <= today()); if (!due.length) return "";
+  return `<section class="card"><h2>Fim do período de reflexão</h2>${due.map(x => `<div class="alert"><b>${esc(x.item)}</b> (${brl(x.cents)}): passaram 30 dias. Ainda quer?<div class="acts" style="justify-content:flex-start;margin-top:8px;flex-wrap:wrap"><button class="ghost" data-rf="sim:${x.id}" style="padding:5px 10px;font-size:13px">Simular de novo</button><button class="ghost" data-rf="goal:${x.id}" style="padding:5px 10px;font-size:13px">Virar meta</button><button class="ghost" data-rf="del:${x.id}" style="padding:5px 10px;font-size:13px">Descartar</button></div></div>`).join("")}</section>`;
+}
+function simClick(t) {
+  if (t.dataset.sim) {
+    const r = sim.res; if (!r) return true; const acc = $("s-acc") ? $("s-acc").value : store.accounts[0].id; sim.acc = acc;
+    if (t.dataset.sim === "buy") {
+      const grp = uid(), cat = classify(r.item) || "Compras"; if (store.example) clearExample();
+      for (let i = 0; i < r.n; i++) store.tx.push({ id: uid(), date: addMonths(r.input.date, i), type: "out", cat, desc: r.n === 1 ? r.item : `${r.item} (${i + 1}/${r.n})`, cents: r.p, fixed: true, acc, planned: true, grp });
+      store.lastAcc = acc; save(); flash = `Compra registrada: ${r.n === 1 ? "1 lançamento previsto" : r.n + " parcelas previstas"}. Dê baixa na aba Lançar quando pagar.`; sim.res = null; tab = "lanc"; ym = r.input.date.slice(0, 7); render();
+    } else if (t.dataset.sim === "goal") {
+      createGoalFrom(r.item, r.total, r); tab = "metas"; render();
+    } else if (t.dataset.sim === "reflex") {
+      (store.reflex = store.reflex || []).push({ id: uid(), item: r.item, cents: r.total, n: r.n, rate: r.rate, created: today(), until: new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10) });
+      save(); sim.res = null; sim.msg = ""; flash = ""; render();
+    }
+    return true;
+  }
+  if (t.dataset.rf) {
+    const [k, id] = t.dataset.rf.split(":"), x = (store.reflex || []).find(y => y.id === id); if (!x) return true;
+    if (k === "del") { store.reflex = store.reflex.filter(y => y.id !== id); (store.del = store.del || []).push(id); save(); }
+    else if (k === "sim") { sim = { ...sim, item: x.item, total: (x.cents / 100).toFixed(2).replace(".", ","), n: String(x.n), rate: x.rate ? String(x.rate) : "", date: today(), res: null, msg: "" }; tab = "simular"; runSim(); }
+    else if (k === "goal") { createGoalFrom(x.item, x.cents, null); store.reflex = store.reflex.filter(y => y.id !== id); (store.del = store.del || []).push(id); tab = "metas"; save(); }
+    render(); return true;
+  }
+  if (t.dataset.cx) {
+    const [k, id] = t.dataset.cx.split(":");
+    if (k === "in" || k === "out") openCxModal(k, id);
+    else if (k === "auto") { const c = store.caixinhas.find(x => x.id === id); c.aporte.on = !c.aporte.on; if (c.aporte.on) c.aporte.start = today().slice(0, 7); applyAportes(); save(); render(); }
+    else if (k === "del") {
+      if (armed === "cx" + id) { const ids = store.cxmov.filter(m => m.cx === id).map(m => m.id); (store.del = store.del || []).push(id, ...ids); store.cxmov = store.cxmov.filter(m => m.cx !== id); store.caixinhas = store.caixinhas.filter(c => c.id !== id); if (store.roundup && store.roundup.cx === id) store.roundup.cx = ""; armed = null; save(); }
+      else armed = "cx" + id; render();
+    }
+    return true;
+  }
+  if (t.dataset.ru === "toggle") { store.roundup = store.roundup || { on: false, step: 100, cx: "" }; if (!store.roundup.on && !store.roundup.cx) { cxMsg = ""; flash = "Escolha antes em qual caixinha guardar o troco."; } else flash = ""; store.roundup.on = !store.roundup.on && !!store.roundup.cx; save(); render(); return true; }
+  if (t.id === "cxReserve") {
+    const c = profile(); const ess = sum(ESSENTIAL, k => c.byCat[k] || 0);
+    if (!ess) { cxMsg = "Lance as despesas essenciais de algum mês para calcular. Você também pode criar a caixinha com o valor que quiser."; render(); return true; }
+    store.caixinhas.push({ id: uid(), name: "Reserva de emergência", target: Math.round(ess * 6), aporte: { cents: 0, day: 5, on: false }, created: today() }); save(); cxMsg = `Criada com meta de ${brl(Math.round(ess * 6))} (6 meses de gastos essenciais, uma referência, não uma regra).`; render(); return true;
+  }
+  return false;
+}
+function createGoalFrom(item, total, r) {
+  const sob = r ? r.rows.slice(0, 3).map(x => x.margem - x.apNo).filter(v => v > 0) : [];
+  const avg = sob.length ? sum(sob, v => v) / sob.length : 0, months = avg > 0 ? Math.max(3, Math.min(36, Math.ceil(total / (avg * .5)))) : 12;
+  store.caixinhas.push({ id: uid(), name: item, target: total, aporte: { cents: Math.ceil(total / months / 100) * 100, day: 5, on: false }, created: today() });
+  save(); flash = `Meta criada: ${item}, ${brl(total)}. Sugestão de aporte: ${brl(Math.ceil(total / months / 100) * 100)} por mês, em cerca de ${months} meses. Ligue o aporte automático se quiser.`;
+}
+async function simSubmit(id) {
+  if (id === "simChat") { const t = $("s-chat").value; sim.chat = t; const p = parseChat(t); if (!p.total) { sim.msg = "Não achei o valor na frase. Escreva, por exemplo: celular de R$ 3.000 em 10x."; sim.res = null; render(); return true; } sim = { ...sim, item: p.item || sim.item, total: p.total, n: p.n, rate: "", date: today(), msg: "" }; runSim(); render(); return true; }
+  if (id === "simForm") { sim.item = $("s-item").value; sim.total = $("s-total").value; sim.n = $("s-n").value; sim.rate = $("s-rate").value; sim.date = $("s-date").value; runSim(); render(); return true; }
+  if (id === "cxForm") {
+    const name = $("cx-name").value.trim(); if (!name) { $("cxerr").textContent = "Dê um nome para a caixinha."; return true; }
+    const target = parseMoney($("cx-target").value), ap = parseMoney($("cx-ap").value);
+    store.caixinhas.push({ id: uid(), name, target, aporte: { cents: ap, day: Number($("cx-day").value), on: ap > 0, start: today().slice(0, 7), acc: store.lastAcc }, created: today() });
+    applyAportes(); save(); cxMsg = ""; render(); return true;
+  }
+  if (id === "cxMov") {
+    const v = parseMoney($("mv-val").value); if (!v) { $("err").textContent = "Informe o valor."; return true; }
+    const { kind, id: cid } = cxMovCtx; if (kind === "out" && v > cxSaved(cid)) { $("err").textContent = "Você não tem tudo isso guardado nessa caixinha."; return true; }
+    store.cxmov.push({ id: uid(), cx: cid, date: today(), cents: kind === "in" ? v : -v, kind: kind === "in" ? "aporte" : "retirada", acc: $("mv-acc").value }); store.lastAcc = $("mv-acc").value; save(); $("modal").innerHTML = ""; render(); return true;
+  }
+  return false;
+}
+document.addEventListener("change", e => { const t = e.target; if (t.dataset && t.dataset.ru && t.dataset.ru !== "toggle") { store.roundup = store.roundup || { on: false, step: 100, cx: "" }; store.roundup[t.dataset.ru] = t.dataset.ru === "step" ? Number(t.value) : t.value; if (!store.roundup.cx) store.roundup.on = false; save(); render(); } });
+
 /* ---------- dados de exemplo ---------- */
+
+
 function shift(s, n) { const [y, m] = s.split("-").map(Number); const d = new Date(y, m - 1 + n, 1); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); }
 function monthLabel(s) { const [y, m] = s.split("-").map(Number); const t = new Date(y, m - 1, 1).toLocaleDateString("pt-BR", { month: "long", year: "numeric" }); return t.charAt(0).toUpperCase() + t.slice(1); }
 function seedStore() {
@@ -426,7 +932,8 @@ function accBalances(month) {
     const mine = store.tx.filter(t => !t.planned && accOf(t) === a.id);
     const ins = x => sum(x.filter(t => t.type === "in"), t => t.cents), outs = x => sum(x.filter(t => t.type === "out"), t => t.cents);
     const m = mine.filter(t => t.date.startsWith(month));
-    return { a, bal: a.opening + ins(mine) - outs(mine), min: ins(m), mout: outs(m) };
+    const cxm = sum((store.cxmov || []).filter(x => x.acc === a.id), x => x.cents);
+    return { a, bal: a.opening + ins(mine) - outs(mine) - cxm, min: ins(m), mout: outs(m) };
   });
 }
 const accOptions = sel => store.accounts.map(a => `<option value="${a.id}"${a.id === sel ? " selected" : ""}>${esc(a.name)}</option>`).join("");
@@ -513,7 +1020,7 @@ function lockView() {
 }
 
 function topbar() {
-  return `<div class="top2"><h1>Lança Fácil</h1>${key ? `<button class="iconbtn" data-act="lock" aria-label="Bloquear o app">${LOCK_ICON}</button>` : ""}</div>
+  return `<div class="top2"><div><h1>Lança Fácil</h1>${CLOUD ? `<div class="sync" id="sync">${esc(syncState)}</div>` : ""}</div>${(key || (CLOUD && hasPin())) ? `<button class="iconbtn" data-act="lock" aria-label="Bloquear o app">${LOCK_ICON}</button>` : ""}</div>
     <div class="monthrow"><button data-m="-1" aria-label="Mês anterior">‹</button><span>${monthLabel(ym)}</span><button data-m="1" aria-label="Próximo mês">›</button></div>`;
 }
 
@@ -555,6 +1062,7 @@ function accountsCard() {
   const rows = accBalances(ym); if (!rows.length) return "";
   const total = sum(rows, r => r.bal);
   return `<section class="card"><h2>Minhas contas</h2>${rows.map(r => `<div class="acc"><div><div class="d" style="font-weight:600">${esc(r.a.name)}</div><div class="m muted">${esc(r.a.type)} · no mês: <span class="pos num">+${brl(r.min)}</span> <span class="neg num">−${brl(r.mout)}</span></div></div><div class="num ${r.bal < 0 ? "neg" : ""}" style="font-weight:600">${r.bal < 0 ? "−" : ""}${brl(Math.abs(r.bal))}</div></div>`).join("")}
+    ${cxTotal() ? `<div class="acc total"><div class="muted">Guardado em caixinhas (já fora do saldo das contas)</div><div class="num" style="font-weight:600">${brl(cxTotal())}</div></div>` : ""}
     ${rows.length > 1 ? `<div class="acc total"><div class="muted">Total em todas as contas</div><div class="num" style="font-weight:600">${total < 0 ? "−" : ""}${brl(Math.abs(total))}</div></div>` : ""}</section>`;
 }
 function viewResumo(c, prev, rate) {
@@ -572,7 +1080,7 @@ function viewResumo(c, prev, rate) {
     if (up && up[1] > 0) cmp += line(up, "Mais subiu:");
     if (down && down[1] < 0) cmp += line(down, "Mais caiu:");
   }
-  return `${alerts.length ? `<section class="card"><h2>Pontos de atenção</h2>${alerts.map(a => `<div class="alert ${a[0]}">${esc(a[1])}</div>`).join("")}</section>` : ""}
+  return `${reflexAlerts()}${alerts.length ? `<section class="card"><h2>Pontos de atenção</h2>${alerts.map(a => `<div class="alert ${a[0]}">${esc(a[1])}</div>`).join("")}</section>` : ""}
     ${accountsCard()}
     ${budgetCard(c)}
     <section class="card"><h2>Maiores gastos</h2>
@@ -675,7 +1183,7 @@ function impView() {
 }
 
 function viewAjustes() {
-  return `<section class="card more"><h2>Segurança</h2>
+  return `${CLOUD ? cloudSecurity() : `<section class="card more"><h2>Segurança</h2>
       ${key ? `<div class="muted">O app bloqueia sozinho depois de 5 minutos sem uso, ou 1 minuto depois de você sair dele.</div>
       <button class="ghost" data-act="lock">Bloquear agora</button>
       <form id="chgpw" class="more" novalidate>
@@ -685,8 +1193,7 @@ function viewAjustes() {
       </form>` : `<div class="alert">Este navegador não permite proteger com senha. Seus dados não estão criptografados.</div>`}
       <div class="err" id="gerr">${esc(flash)}</div>
       <div class="disc"><b>O que a senha protege:</b> os seus lançamentos ficam criptografados neste aparelho. Quem pegar o seu celular não consegue ler sem a senha.<br><b>O que ela não faz:</b> o endereço do app é aberto, então qualquer pessoa pode abrir a tela de senha, mas sem ver seus dados, que não saem do seu aparelho. Para controlar quem pode usar o app, como em um produto com assinantes, será preciso login em servidor.</div>
-    </section>
-    <section class="card more" id="cloudbox">${cloudView()}</section>
+    </section>`}
     <section class="card more"><h2>Assistente Claude</h2>
       <div class="muted">Conecte o seu servidor para ter análises do Claude e leitura de foto de nota. Veja o passo a passo no arquivo SERVIDOR.md do repositório. O código fica guardado criptografado neste aparelho.</div>
       <form id="aiCfg" class="more" novalidate>
@@ -699,7 +1206,7 @@ function viewAjustes() {
       <input type="file" id="csvfile" accept=".csv,.txt,text/csv,text/plain">
       <div id="imp">${impView()}</div></section>
     <section class="card more"><h2>Backup</h2>
-      <div class="muted">${store.lastBackup ? "Último backup em " + new Date(store.lastBackup).toLocaleDateString("pt-BR") + "." : "Você ainda não fez backup."} O arquivo vai para a pasta de downloads do aparelho e é protegido pela sua senha atual. O app não consegue gravar sozinho em segundo plano, então ele lembra você a cada 7 dias.</div>
+      <div class="muted">${store.lastBackup ? "Último backup em " + new Date(store.lastBackup).toLocaleDateString("pt-BR") + "." : "Você ainda não fez backup."} ${CLOUD ? "Seus dados já ficam na nuvem. O arquivo é uma cópia extra para a pasta de downloads e não tem senha, guarde com cuidado." : "O arquivo vai para a pasta de downloads do aparelho e é protegido pela sua senha atual. O app não consegue gravar sozinho em segundo plano, então ele lembra você a cada 7 dias."}</div>
       <button class="save" id="bkNow" style="height:46px">Baixar backup (arquivo)</button>
       <label>Restaurar de um arquivo<input type="file" id="bkfile" accept=".json,application/json,text/plain"></label>
       <div id="bkmsg" class="muted"></div>
@@ -711,16 +1218,21 @@ function render() {
   $("bottom").hidden = mode !== "app";
   const app = $("app");
   if (mode === "setup") { app.innerHTML = setupView(); setTimeout(() => $("s-pw") && $("s-pw").focus(), 50); return; }
+  if (mode === "boot") { app.innerHTML = `<div class="gate"><div class="logo">${LOGO}</div><p>Carregando…</p></div>`; return; }
+  if (mode === "auth") { app.innerHTML = authView_(); setTimeout(() => $("a-email") ? $("a-email").focus() : $("a-pw") && $("a-pw").focus(), 50); return; }
+  if (mode === "migrate") { app.innerHTML = migrateView(); return; }
+  if (mode === "pin") { app.innerHTML = pinView(); setTimeout(() => $("p-pin") && $("p-pin").focus(), 50); return; }
   if (mode === "lock") { app.innerHTML = lockView(); setTimeout(() => $("u-pw") && $("u-pw").focus(), 50); return; }
   if (mode !== "app") { app.innerHTML = ""; return; }
   const c = calc(ym), prev = calc(shift(ym, -1));
   const rate = c.inc > 0 ? c.bal / c.inc : null;
   const fixedShare = c.inc > 0 ? c.fixed / c.inc : null;
-  const tabs = [["resumo", "Resumo"], ["dicas", "Dicas"], ["lanc", "Lançar"], ["plano", "Plano"], ["ajustes", "Ajustes"]];
-  const body = tab === "resumo" ? viewResumo(c, prev, rate) : tab === "dicas" ? viewDicas(c, prev) : tab === "lanc" ? viewLanc(c) : tab === "plano" ? viewPlano(c) : viewAjustes();
+  const tabs = [["resumo", "Resumo"], ["simular", "Simular"], ["metas", "Metas"], ["lanc", "Lançar"], ["mais", "Mais"]];
+  const subs = [["dicas", "Dicas"], ["plano", "Plano"], ["ajustes", "Ajustes"]];
+  const moreBody = sub === "dicas" ? viewDicas(c, prev) : sub === "plano" ? viewPlano(c) : viewAjustes();
+  const body = tab === "resumo" ? viewResumo(c, prev, rate) : tab === "simular" ? viewSimular() : tab === "metas" ? viewMetas() : tab === "lanc" ? viewLanc(c) : `<div class="tabs sub" style="grid-template-columns:repeat(3,1fr)">${subs.map(t => `<button data-sub="${t[0]}" aria-selected="${sub === t[0]}">${t[1]}</button>`).join("")}</div>${moreBody}`;
   app.innerHTML = `${topbar()}
     ${!store.example && store.tx.length && Date.now() - store.lastBackup > 7 * 864e5 ? `<div class="banner"><span>${store.lastBackup ? "Faz mais de 7 dias do último backup." : "Você ainda não fez backup dos seus dados."}</span><button id="bkNow">Baixar agora</button></div>` : ""}
-    <div id="cloudbanner">${cloudBanner()}</div>
     ${store.example ? `<div class="banner"><span>Estes são dados de exemplo. Apague para começar com os seus.</span><button id="clearEx">Apagar exemplos</button></div>` : ""}
     <div class="balance"><div class="in">
       <div class="head"><div style="min-width:0"><div class="label">Saldo do mês</div><div class="big num ${c.bal < 0 ? "neg" : ""}">${c.bal < 0 ? "−" : ""}${brl(Math.abs(c.bal))}</div></div>${ring(rate)}</div>
@@ -799,7 +1311,7 @@ function openSheet(type, pre = {}) {
     const item = { type, cat: $("f-cat").value, desc: $("f-desc").value.trim(), cents, fixed: isOut ? fixed : false, acc: $("f-acc").value, planned };
     store.lastAcc = item.acc;
     if (repeat) { const { planned: pl, ...base } = item; store.recurring.push({ id: uid(), ...base, plan: pl, day: Number(date.slice(8)), start: date.slice(0, 7) }); applyRecurring(); flash = "Lançamento recorrente criado."; }
-    else { store.tx.push({ id: uid(), date, ...item }); flash = ""; }
+    else { const nt = { id: uid(), date, ...item }; store.tx.push(nt); flash = (isOut && !planned) ? roundupFor(nt).trim() : ""; }
     save(); ym = date.slice(0, 7);
     $("modal").innerHTML = ""; render();
   });
@@ -827,17 +1339,18 @@ function openBaixa(id) {
 }
 /* ---------- bloqueio ---------- */
 function lock() {
+  if (CLOUD) { if (mode !== "app" || !hasPin()) return; $("modal").innerHTML = ""; mode = "pin"; render(); return; }
   if (mode !== "app" || !key) return;
   key = null; store = null; salt = null; flash = ""; armed = null; tab = "resumo"; aiChat = []; aiErr = "";
-  clearTimeout(cloud.timer); cloud.hold = false; cloud.remote = null; cloud.state = "idle"; cloud.msg = "";
   $("modal").innerHTML = ""; mode = "lock"; render();
 }
-function startIdle() { clearTimeout(idleT); if (mode === "app" && key) idleT = setTimeout(lock, 5 * 60 * 1000); }
+function startIdle() { clearTimeout(idleT); if (mode === "app" && canLock()) idleT = setTimeout(lock, 5 * 60 * 1000); }
 ["pointerdown", "keydown", "scroll"].forEach(ev => addEventListener(ev, startIdle, { passive: true }));
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) hiddenAt = Date.now();
-  else if (mode === "app" && key && hiddenAt && Date.now() - hiddenAt > 60000) lock();
+  else if (mode === "app" && canLock() && hiddenAt && Date.now() - hiddenAt > 60000) lock();
   else if (mode === "app" && applyRecurring()) { save(); render(); }
+  if (!document.hidden && CLOUD && (mode === "app" || mode === "pin")) cloudPull();
 });
 function failInfo() { try { return JSON.parse(localStorage.getItem(FAILK)) || { n: 0, until: 0 }; } catch (e) { return { n: 0, until: 0 }; } }
 function setFail(o) { try { localStorage.setItem(FAILK, JSON.stringify(o)); } catch (e) {} }
@@ -847,6 +1360,8 @@ function busy(on) { const b = $("gbtn"); if (b) b.disabled = on; }
 document.addEventListener("submit", async e => {
   e.preventDefault();
   const id = e.target.id;
+  if (CLOUD && await cloudSubmit(id)) return;
+  if (await simSubmit(id)) return;
   if (id === "setup") {
     const pw = $("s-pw").value, pw2 = $("s-pw2").value;
     if (pw.length < MIN_PW) return setErr("A senha precisa ter pelo menos " + MIN_PW + " caracteres.");
@@ -878,7 +1393,7 @@ document.addEventListener("submit", async e => {
     const pw = $("c-pw").value, pw2 = $("c-pw2").value;
     if (pw.length < MIN_PW) { flash = "A nova senha precisa ter pelo menos " + MIN_PW + " caracteres."; return setErr(flash); }
     if (pw !== pw2) { flash = "As duas senhas não são iguais."; return setErr(flash); }
-    salt = crypto.getRandomValues(new Uint8Array(16)); key = await deriveKey(pw, salt); store.updatedAt = Date.now(); await seal(); queueCloud();
+    salt = crypto.getRandomValues(new Uint8Array(16)); key = await deriveKey(pw, salt); await seal();
     flash = "Senha trocada. Use a nova senha na próxima vez."; render();
   } else if (id === "reserveForm") {
     store.reserve = parseMoney($("r-val").value); save(); render();
@@ -905,12 +1420,15 @@ document.addEventListener("submit", async e => {
 /* ---------- cliques ---------- */
 document.addEventListener("click", e => {
   const t = e.target.closest("button"); if (!t) return;
+  if (CLOUD && cloudClick(t)) return;
+  if (simClick(t)) return;
   if (t.dataset.show) { const i = $(t.dataset.show); const show = i.type === "password"; i.type = show ? "text" : "password"; t.textContent = show ? "Ocultar" : "Mostrar"; }
   else if (t.dataset.act === "lock") lock();
+  else if (t.dataset.sub) { sub = t.dataset.sub; flash = ""; render(); }
   else if (t.dataset.tab) { tab = t.dataset.tab; flash = ""; render(); }
   else if (t.dataset.m) { ym = shift(ym, Number(t.dataset.m)); armed = null; render(); }
   else if (t.dataset.del) {
-    if (armed === t.dataset.del) { const gone = store.tx.find(x => x.id === armed); if (gone && gone.recId) { const r = store.recurring.find(z => z.id === gone.recId); if (r) (r.skip = r.skip || []).push(gone.date.slice(0, 7)); } store.tx = store.tx.filter(x => x.id !== armed); armed = null; if (!store.tx.some(x => x.ex)) store.example = false; save(); }
+    if (armed === t.dataset.del) { const gone = store.tx.find(x => x.id === armed); if (gone && gone.recId) { const r = store.recurring.find(z => z.id === gone.recId); if (r) (r.skip = r.skip || []).push(gone.date.slice(0, 7)); } (store.del = store.del || []).push(armed); { const tr = store.cxmov.filter(m => m.tx === armed); tr.forEach(m => store.del.push(m.id)); store.cxmov = store.cxmov.filter(m => m.tx !== armed); } store.tx = store.tx.filter(x => x.id !== armed); armed = null; if (!store.tx.some(x => x.ex)) store.example = false; save(); }
     else armed = t.dataset.del;
     render();
   }
@@ -1009,139 +1527,9 @@ document.addEventListener("change", e => {
   }
 });
 
-/* ---------- conta e nuvem (Supabase) ---------- */
-/* A chave abaixo é a chave pública (publishable) do Supabase. Ela pode ficar no código:
-   quem protege os dados são as regras de segurança por usuário do banco (RLS). */
-const SB_URL = "https://twxrtvapkhvcuebswajp.supabase.co", SB_KEY = "sb_publishable_oKdr0bMPOSnQq6Z6oTeXjg_HAKrc0xl";
-const sb = window.supabase ? window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey: "lancafacil.auth" } }) : null;
-const cloud = { user: null, state: "idle", msg: "", last: 0, hold: false, remote: null, pulling: false, pushing: false, timer: 0, lastPull: 0 };
-const hhmm = t => new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-function cloudErr(e) {
-  const m = String((e && (e.message || e.error_description)) || e || "");
-  if (/Invalid login credentials/i.test(m)) return "E-mail ou senha da conta incorretos.";
-  if (/already registered|already been registered/i.test(m)) return "Este e-mail já tem conta. Use Entrar.";
-  if (/not confirmed/i.test(m)) return "Confirme o e-mail antes de entrar. Veja a caixa de entrada e o spam.";
-  if (/at least \d+ char|weak|password should/i.test(m)) return "A senha da conta precisa ter pelo menos 6 caracteres.";
-  if (/valid email|invalid format|Unable to validate email/i.test(m)) return "Confira o e-mail digitado.";
-  if (/rate limit|too many|429/i.test(m)) return "Muitas tentativas. Espere alguns minutos e tente de novo.";
-  if ((e && e.code === "23514") || /tamanho_maximo/.test(m)) return "Seus dados passaram do limite de 3 MB da nuvem.";
-  if (/Failed to fetch|NetworkError|Load failed|network/i.test(m)) return "Sem conexão com a nuvem. Tente de novo quando tiver internet.";
-  return "Não foi possível falar com a nuvem agora.";
-}
-function cloudBanner() { return cloud.state === "newer" ? `<div class="banner"><span>Há dados mais novos na nuvem.</span><button data-tab="ajustes">Ver</button></div>` : ""; }
-function cloudView() {
-  const head = `<h2>Conta e nuvem</h2>`;
-  const priv = `<div class="disc"><b>O que vai para a nuvem:</b> uma cópia dos seus dados já criptografada com a senha do app. O servidor guarda só o texto cifrado e não consegue ler seus lançamentos. Se você esquecer a senha do app, nem a nuvem recupera.</div>`;
-  if (!sb) return head + `<div class="muted">O módulo da nuvem não carregou. Abra o app com internet uma vez e recarregue a página.</div>`;
-  if (!CAN_CRYPTO || !key) return head + `<div class="alert">A nuvem só funciona com a senha do app ativa.</div>`;
-  if (!cloud.user) return head + `<div class="muted">Entre para guardar uma cópia na nuvem e abrir seus dados em outro aparelho. A conta tem uma senha própria, diferente da senha do app.</div>
-    <form id="cloudIn" class="more" novalidate>
-      <label>E-mail<input id="cl-mail" type="email" autocomplete="email" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
-      ${pwField("cl-pw", "Senha da conta (mínimo 6 caracteres)", "current-password")}
-      <div class="two"><button class="save" type="submit" style="height:46px">Entrar</button><button class="ghost" type="button" id="cloudUp">Criar conta</button></div>
-    </form><div class="err" id="cloudmsg">${esc(cloud.msg)}</div>${priv}`;
-  const st = cloud.state === "sync" ? `<span class="chip att">Sincronizando…</span>` : cloud.state === "err" ? `<span class="chip att">Falha ao sincronizar</span>` : cloud.state === "newer" ? `<span class="chip att">Há dados mais novos na nuvem</span>` : `<span class="chip ok">${cloud.last ? "Sincronizado em " + hhmm(cloud.last) : "Conectado"}</span>`;
-  let mid = "";
-  if (cloud.state === "newer" && cloud.remote) mid = `<div class="alert">A nuvem tem dados de ${hhmm(cloud.remote.at)}, mais novos que os deste aparelho. Restaurar substitui os dados daqui. Se houver algo importante só neste aparelho, baixe um backup em "Backup" antes. Para restaurar, digite a senha do app que protegia os dados da nuvem.</div>${pwField("cl-bkpw", "Senha do app usada nesses dados", "current-password")}<button class="save" id="cloudGet" style="height:46px">Restaurar dados da nuvem</button><button class="ghost" id="cloudKeep">Manter os deste aparelho e enviar para a nuvem</button>`;
-  return head + `<div class="muted">Conta: <b>${esc(cloud.user.email || "")}</b></div><div>${st}</div>${mid}<div class="err" id="cloudmsg">${esc(cloud.msg)}</div>
-    <div class="two"><button class="ghost" id="cloudNow">Sincronizar agora</button><button class="ghost" id="cloudOut">Sair da conta</button></div>${priv}`;
-}
-function paintCloud() {
-  const keep = {}; ["cl-mail", "cl-pw", "cl-bkpw"].forEach(i => { const el = $(i); if (el) keep[i] = el.value; });
-  const el = $("cloudbox"); if (el) { el.innerHTML = cloudView(); Object.keys(keep).forEach(i => { const f = $(i); if (f) f.value = keep[i]; }); }
-  const b = $("cloudbanner"); if (b) b.innerHTML = cloudBanner();
-}
-function cloudMsg(state, msg) { cloud.state = state; cloud.msg = msg || ""; paintCloud(); }
-function cloudKick(base) { if (sb && cloud.user && key && store) cloudPull(base); }
-function queueCloud() {
-  if (!sb || !cloud.user || !key) return;
-  clearTimeout(cloud.timer);
-  cloud.timer = setTimeout(() => { if (cloud.pushing || cloud.pulling) return queueCloud(); cloudPush(); }, 4000);
-}
-async function cloudPull(base) {
-  if (!sb || !cloud.user || !key || !store || cloud.pulling) return;
-  cloud.pulling = true; cloud.lastPull = Date.now(); cloudMsg("sync", "");
-  try {
-    const { data, error } = await sb.from("dados").select("conteudo,atualizado_em").eq("user_id", cloud.user.id).maybeSingle();
-    if (error) throw error;
-    if (!store) throw new Error("bloqueado");
-    const local = base !== undefined ? base : (store.updatedAt || 0);
-    if (!data) { cloud.hold = false; cloud.remote = null; cloud.pulling = false; await cloudPush(true); return; }
-    const remote = Date.parse(data.atualizado_em) || 0;
-    cloud.remote = { obj: data.conteudo, at: remote };
-    if (remote > local + 1000) { cloud.hold = true; cloudMsg("newer", ""); }
-    else { cloud.hold = false; if ((store.updatedAt || 0) > remote + 1000) { cloud.pulling = false; await cloudPush(true); return; } cloud.last = Date.now(); cloudMsg("ok", ""); }
-  } catch (e) { cloudMsg("err", cloudErr(e)); }
-  cloud.pulling = false;
-}
-async function cloudPush(force) {
-  if (!sb || !cloud.user || !key || !store || cloud.pushing || (cloud.hold && !force)) return;
-  cloud.pushing = true; cloudMsg("sync", "");
-  try {
-    const st = store;
-    if (!st.updatedAt) { st.updatedAt = Date.now(); await seal(); }
-    const raw = localStorage.getItem(KEY2); if (!raw) throw new Error("sem dados locais");
-    const rev = st.updatedAt;
-    const { error } = await sb.from("dados").upsert({ user_id: cloud.user.id, conteudo: JSON.parse(raw), versao: 2, atualizado_em: new Date(rev).toISOString() }, { onConflict: "user_id" });
-    if (error) throw error;
-    cloud.last = Date.now(); cloud.hold = false; cloud.remote = null; cloudMsg("ok", "");
-  } catch (e) { cloudMsg("err", cloudErr(e)); }
-  cloud.pushing = false;
-}
-async function cloudAuth(signup) {
-  const mail = $("cl-mail").value.trim(), pw = $("cl-pw").value, out = $("cloudmsg");
-  if (!mail || !pw) { out.textContent = "Informe o e-mail e a senha da conta."; return; }
-  out.textContent = signup ? "Criando a conta…" : "Entrando…";
-  try {
-    if (signup) {
-      const { data, error } = await sb.auth.signUp({ email: mail, password: pw, options: { emailRedirectTo: location.origin + location.pathname } });
-      if (error) throw error;
-      if (!data.session) { cloud.msg = "Enviamos um e-mail de confirmação. Toque no link, volte aqui e toque em Entrar."; paintCloud(); }
-    } else {
-      const { error } = await sb.auth.signInWithPassword({ email: mail, password: pw });
-      if (error) throw error;
-    }
-  } catch (e) { const o = $("cloudmsg"); if (o) o.textContent = cloudErr(e); }
-}
-async function cloudGet() {
-  const f = $("cl-bkpw"), out = $("cloudmsg"), r = cloud.remote; if (!r || !f || !out) return;
-  out.textContent = "Abrindo os dados da nuvem…";
-  let st;
-  try {
-    const o = r.obj, k = await deriveKey(f.value, unb64(o.salt));
-    st = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(o.iv) }, k, unb64(o.ct))));
-    if (!Array.isArray(st.tx)) throw 0;
-  } catch (_) { out.textContent = "Senha incorreta para os dados da nuvem."; return; }
-  store = st; norm(); applyRecurring(); store.updatedAt = r.at; await seal();
-  cloud.hold = false; flash = "Dados da nuvem restaurados."; render();
-  cloudPush(true);
-}
-if (sb) {
-  sb.auth.getSession().then(({ data }) => { cloud.user = data.session ? data.session.user : null; paintCloud(); cloudKick(); }).catch(() => {});
-  sb.auth.onAuthStateChange((ev, session) => {
-    cloud.user = session ? session.user : null;
-    if (cloud.user) cloud.msg = ""; else { cloud.hold = false; cloud.remote = null; cloud.state = "idle"; }
-    paintCloud();
-    if (ev === "SIGNED_IN") setTimeout(() => cloudKick(), 0);
-  });
-  document.addEventListener("submit", e => { if (e.target.id === "cloudIn") cloudAuth(false); });
-  document.addEventListener("click", async e => {
-    const t = e.target.closest("button"); if (!t) return;
-    if (t.id === "cloudUp") cloudAuth(true);
-    else if (t.id === "cloudOut") { await sb.auth.signOut(); }
-    else if (t.id === "cloudNow") { await cloudPull(); if (!cloud.hold) await cloudPush(true); }
-    else if (t.id === "cloudGet") cloudGet();
-    else if (t.id === "cloudKeep") {
-      if (!t.dataset.sure) { t.dataset.sure = "1"; t.textContent = "Toque de novo para substituir a nuvem"; return; }
-      store.updatedAt = Date.now(); await seal(); cloud.hold = false; await cloudPush(true);
-    }
-  });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && mode === "app" && cloud.user && key && Date.now() - cloud.lastPull > 30000) cloudPull(); });
-  addEventListener("online", () => queueCloud());
-}
-
 /* ---------- início ---------- */
 (function boot() {
+  if (CLOUD) { cloudBoot(); return; }
   let has2 = false; try { has2 = !!localStorage.getItem(KEY2); } catch (_) {}
   if (!CAN_CRYPTO) {
     try { store = JSON.parse(localStorage.getItem(KEY1)); } catch (_) {}
