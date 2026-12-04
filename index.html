@@ -183,6 +183,8 @@ input[type=file] { padding: 10px; font-size: 14px; }
 .tbl th { color: var(--muted); font-weight: 500; }
 .rec { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 10px 0; border-top: 1px solid var(--line); align-items: center; }
 .rec:first-of-type { border-top: 0; }
+.tbtns { display: flex; gap: 8px; }
+.vcard { position: fixed; left: 12px; right: 12px; bottom: 92px; z-index: 60; max-width: 520px; margin: 0 auto; background: var(--surface-solid); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; display: grid; gap: 8px; box-shadow: 0 10px 40px #0007; font-size: 14px; }
 .mic { display: flex; gap: 8px; align-items: center; }
 .mic .ghost { flex: 1; }
 .toggle { border: 1px solid var(--line); background: var(--bg); border-radius: 12px; padding: 10px; font-weight: 600; text-align: left; }
@@ -211,7 +213,7 @@ input[type=file] { padding: 10px; font-size: 14px; }
   <button class="fab out" id="addOut">− Despesa</button>
   <button class="fab in" id="addIn">+ Receita</button>
 </div></div>
-<div id="modal"></div>
+<div id="modal"></div><div id="vcard" aria-live="polite"></div>
 <script>
 const CATS = ["Moradia","Alimentação","Transporte","Saúde","Educação","Lazer","Assinaturas","Dívidas e parcelas","Compras","Outros"];
 const INCOME_CATS = ["Salário","Renda extra","Vendas","Outros"];
@@ -219,10 +221,11 @@ const ESSENTIAL = ["Moradia","Alimentação","Transporte","Saúde","Educação",
 const KEY1 = "lancafacil.v1", KEY2 = "lancafacil.v2", FAILK = "lancafacil.fail";
 const ITER = 310000, MIN_PW = 6;
 const $ = id => document.getElementById(id);
-const brl = c => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+let HIDE = false; try { HIDE = localStorage.getItem("lf.hide") === "1"; } catch (_) {}
+const brl = c => HIDE ? "R$ ••••" : (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const pct = x => (x * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + "%";
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const today = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const today = () => { const d = window.__now ? new Date(window.__now) : new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 const fmtDate = iso => iso.split("-").reverse().join("/");
 const uid = () => Math.random().toString(36).slice(2, 10);
 const sum = (a, f) => a.reduce((t, x) => t + f(x), 0);
@@ -258,7 +261,7 @@ const incomeCat = s => /sal[aá]rio/i.test(s) ? "Salário" : /venda|vendi/i.test
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let imp = null, pendingBk = null, aiChat = [], aiBusy = false, aiErr = "", aiConfirm = false;
 
-function norm() { store.budgets = store.budgets || {}; store.recurring = store.recurring || []; store.lastBackup = store.lastBackup || 0; store.reserve = store.reserve || 0; store.ai = store.ai || { url: "", code: "" };
+function norm() { store.prefs = store.prefs || { goals: [], onboarded: false }; store.budgets = store.budgets || {}; store.recurring = store.recurring || []; store.lastBackup = store.lastBackup || 0; store.reserve = store.reserve || 0; store.ai = store.ai || { url: "", code: "" };
   store.caixinhas = store.caixinhas || []; store.cxmov = store.cxmov || []; store.reflex = store.reflex || []; store.roundup = store.roundup || { on: false, step: 100, cx: "" };
   if (!Array.isArray(store.accounts) || !store.accounts.length) store.accounts = [{ id: "main", name: "Conta principal", type: ACC_TYPES[0], opening: 0 }]; }
 const daysIn = (y, m) => new Date(y, m, 0).getDate();
@@ -286,7 +289,7 @@ function parseVoice(txt) {
   const type = /\b(recebi|ganhei|entrou|vendi|sal[aá]rio|receita|depositaram)\b/.test(s) ? "in" : "out";
   const m = s.match(/(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/);
   const val = m ? m[1] : "";
-  let desc = s.replace(m ? m[1] : "", " ").replace(/r\$/g, " ").replace(/\b(gastei|paguei|comprei|recebi|ganhei|reais|real|conto|contos|de|do|da|no|na|em|com|um|uma|o|a|por|foi|foram)\b/g, " ").replace(/\s+/g, " ").trim();
+  let desc = s.replace(m ? m[1] : "", " ").replace(/r\$/g, " ").replace(/(?<![\p{L}])(gastei|paguei|comprei|recebi|ganhei|reais|real|conto|contos|de|do|da|no|na|em|com|um|uma|o|a|por|foi|foram|pix|d[eé]bito|cr[eé]dito|cart[aã]o|dinheiro|hoje|ontem|anteontem|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo|feira|passado|esp[eé]cie)(?![\p{L}])/gu, " ").replace(/\s+/g, " ").trim();
   const cat = type === "out" ? (classify(desc) || "Outros") : incomeCat(desc);
   return { type, val, desc: desc ? desc.charAt(0).toUpperCase() + desc.slice(1) : "", cat };
 }
@@ -422,10 +425,10 @@ function mergeStores(r, l) {
   const uni2 = (a, b) => { const m = new Map(); [...(a || []), ...(b || [])].forEach(x => { if (!del.has(x.id)) m.set(x.id, x); }); return [...m.values()]; };
   [...(r.tx || []), ...(l.tx || [])].forEach(t => { if (!del.has(t.id)) byId.set(t.id, t); });
   const uni = (a, b) => { const m = new Map(); [...(a || []), ...(b || [])].forEach(x => m.set(x.id, x)); return [...m.values()]; };
-  return { ...r, tx: [...byId.values()], accounts: uni(r.accounts, l.accounts), recurring: uni(r.recurring, l.recurring), caixinhas: uni2(r.caixinhas, l.caixinhas), cxmov: uni2(r.cxmov, l.cxmov), reflex: uni2(r.reflex, l.reflex), roundup: l.roundup || r.roundup, budgets: { ...(r.budgets || {}), ...(l.budgets || {}) }, reserve: l.reserve || r.reserve || 0, lastBackup: Math.max(r.lastBackup || 0, l.lastBackup || 0), ai: (l.ai && l.ai.url) ? l.ai : r.ai, del: [...del].slice(-500), example: false };
+  return { ...r, tx: [...byId.values()], accounts: uni(r.accounts, l.accounts), recurring: uni(r.recurring, l.recurring), caixinhas: uni2(r.caixinhas, l.caixinhas), cxmov: uni2(r.cxmov, l.cxmov), reflex: uni2(r.reflex, l.reflex), roundup: l.roundup || r.roundup, budgets: { ...(r.budgets || {}), ...(l.budgets || {}) }, reserve: l.reserve || r.reserve || 0, lastBackup: Math.max(r.lastBackup || 0, l.lastBackup || 0), ai: (l.ai && l.ai.url) ? l.ai : r.ai, del: [...del].slice(-500), example: false, prefs: { ...(r.prefs || {}), ...(l.prefs || {}), goals: (l.prefs && l.prefs.goals) || (r.prefs && r.prefs.goals) || [], onboarded: !!((r.prefs || {}).onboarded || (l.prefs || {}).onboarded), cancelar: [...new Map([...((r.prefs || {}).cancelar || []), ...((l.prefs || {}).cancelar || [])].map(c => [c.id, c])).values()] } };
 }
 function cloudSave() { writeCache(true); setSync("Salvando…"); clearTimeout(pushT); pushT = setTimeout(cloudPush, 1200); }
-let pushOk = false;
+let pushOk = false, retryT = 0;
 function cloudOk() { return pushOk; }
 async function cloudPush() {
   if (!sb || !user || !store) { setSync("Sem conexão: salvo neste aparelho"); return; }
@@ -449,7 +452,7 @@ async function cloudPush() {
       }
     } while (dirty);
     writeCache(false); setSync("Sincronizado"); pushOk = true;
-  } catch (e) { pushOk = false; writeCache(true); setSync("Sem conexão: salvo neste aparelho"); }
+  } catch (e) { pushOk = false; writeCache(true); setSync("Aguardando conexão: salvo neste aparelho, envio automático"); clearTimeout(retryT); retryT = setTimeout(() => { if (CLOUD && store && user) cloudPush(); }, 20000); }
   pushing = false;
 }
 async function cloudPull() {
@@ -459,7 +462,8 @@ async function cloudPull() {
     if (data && data.versao > (remoteVer || 0)) { store = data.conteudo; norm(); remoteVer = data.versao; writeCache(false); setSync("Sincronizado"); if (mode === "app") render(); }
   } catch (_) {}
 }
-addEventListener("online", () => { if (CLOUD && store) cloudPush(); });
+addEventListener("online", () => { if (CLOUD && store) { setSync("Reconectado, enviando…"); cloudPush(); } });
+addEventListener("offline", () => { if (CLOUD && store) setSync("Sem conexão: tudo fica salvo neste aparelho"); });
 function findLegacy() { let k1 = null, k2 = false; try { const o = JSON.parse(localStorage.getItem(KEY1)); if (o && Array.isArray(o.tx) && o.tx.length) k1 = o; } catch (_) {} try { k2 = !!localStorage.getItem(KEY2); } catch (_) {} return { k1, k2, found: !!k1 || k2 }; }
 function openApp() { ym = today().slice(0, 7); tab = "resumo"; afterOpen(); mode = hasPin() ? "pin" : "app"; startIdle(); render(); }
 async function enterApp() {
@@ -526,7 +530,7 @@ function migrateView() {
 function pinView() {
   return `<div class="gate"><div class="logo">${LOGO}</div><div><h1>Lança Fácil</h1><p>Digite o seu PIN para abrir.</p></div>
     <form id="pinForm" class="more" novalidate><label>PIN<input id="p-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><div class="err" id="gerr"></div><button class="save" type="submit" id="gbtn">Abrir</button></form>
-    <div><button class="link" data-act="signout">Esqueci o PIN (sair da conta)</button></div></div>`;
+    ${hasBio() ? `<button class="ghost" data-x="bioin">Entrar com a digital</button>` : ""}<div><button class="link" data-act="signout">Esqueci o PIN (sair da conta)</button></div></div>`;
 }
 function cloudSecurity() {
   return `<section class="card more"><h2>Conta e segurança</h2>
@@ -1038,7 +1042,7 @@ function lockView() {
 }
 
 function topbar() {
-  return `<div class="top2"><div><h1>Lança Fácil</h1>${CLOUD ? `<div class="sync" id="sync">${esc(syncState)}</div>` : ""}</div>${(key || (CLOUD && hasPin())) ? `<button class="iconbtn" data-act="lock" aria-label="Bloquear o app">${LOCK_ICON}</button>` : ""}</div>
+  return `<div class="top2"><div><h1>Lança Fácil</h1>${CLOUD ? `<div class="sync" id="sync">${esc(syncState)}</div>` : ""}</div><div class="tbtns">${SR ? `<button class="iconbtn" data-x="vmic" aria-label="Lançar por voz">${ICON_MIC}</button>` : ""}<button class="iconbtn" data-x="hide" aria-label="${HIDE ? "Mostrar valores" : "Esconder valores"}">${HIDE ? ICON_EYE_OFF : ICON_EYE}</button>${(key || (CLOUD && hasPin())) ? `<button class="iconbtn" data-act="lock" aria-label="Bloquear o app">${LOCK_ICON}</button>` : ""}</div></div>
     <div class="monthrow"><button data-m="-1" aria-label="Mês anterior">‹</button><span>${monthLabel(ym)}</span><button data-m="1" aria-label="Próximo mês">›</button></div>`;
 }
 
@@ -1098,7 +1102,7 @@ function viewResumo(c, prev, rate) {
     if (up && up[1] > 0) cmp += line(up, "Mais subiu:");
     if (down && down[1] < 0) cmp += line(down, "Mais caiu:");
   }
-  return `${reflexAlerts()}${alerts.length ? `<section class="card"><h2>Pontos de atenção</h2>${alerts.map(a => `<div class="alert ${a[0]}">${esc(a[1])}</div>`).join("")}</section>` : ""}
+  return `${alertCenter()}${alerts.length ? `<section class="card"><h2>Pontos de atenção</h2>${alerts.map(a => `<div class="alert ${a[0]}">${esc(a[1])}</div>`).join("")}</section>` : ""}
     ${accountsCard()}
     ${budgetCard(c)}
     <section class="card"><h2>Maiores gastos</h2>
@@ -1206,7 +1210,7 @@ function legacyCard() {
     <form id="legacyMerge" class="more" novalidate>${lg.k2 ? pwField("m-pw", "Senha que você usava antes neste aparelho", "current-password") : ""}<div class="err" id="gerr">${esc(flash)}</div><button class="save" type="submit" id="gbtn">Trazer para a minha conta</button></form></section>`;
 }
 function viewAjustes() {
-  return `${legacyCard()}${CLOUD ? cloudSecurity() : `<section class="card more"><h2>Segurança</h2>
+  return `${legacyCard()}${lgpdCard()}${CLOUD ? cloudSecurity() : `<section class="card more"><h2>Segurança</h2>
       ${key ? `<div class="muted">O app bloqueia sozinho depois de 5 minutos sem uso, ou 1 minuto depois de você sair dele.</div>
       <button class="ghost" data-act="lock">Bloquear agora</button>
       <form id="chgpw" class="more" novalidate>
@@ -1266,6 +1270,7 @@ function render() {
     </div></div>
     <div class="tabs" role="tablist">${tabs.map(t => `<button role="tab" data-tab="${t[0]}" aria-selected="${tab === t[0]}">${t[1]}</button>`).join("")}</div>
     ${body}`;
+  if (!store.prefs.onboarded && !onbShown && !$("modal").innerHTML) { onbShown = true; setTimeout(() => { if (mode === "app") onbOpen(1); }, 0); }
 }
 
 /* ---------- lançamento ---------- */
@@ -1303,7 +1308,7 @@ function openSheet(type, pre = {}) {
     try {
       const rec = new SR(); rec.lang = "pt-BR"; rec.interimResults = false; rec.maxAlternatives = 1;
       $("micmsg").textContent = "Ouvindo… fale agora."; 
-      rec.onresult = ev => { const p = parseVoice(ev.results[0][0].transcript); openSheet(p.type, { ...p, repeat }); };
+      rec.onresult = ev => { const tr = ev.results[0][0].transcript, p = parseVoice(tr); openSheet(p.type, { ...p, ...voiceExtra(tr), repeat }); };
       rec.onerror = () => { $("micmsg").textContent = "Não consegui ouvir. Confira a permissão do microfone e tente de novo."; };
       rec.start();
     } catch (_) { $("micmsg").textContent = "Este navegador não conseguiu iniciar o microfone."; }
@@ -1385,6 +1390,7 @@ document.addEventListener("submit", async e => {
   const id = e.target.id;
   if (CLOUD && await cloudSubmit(id)) return;
   if (await simSubmit(id)) return;
+  if (await xSubmit(id)) return;
   if (id === "setup") {
     const pw = $("s-pw").value, pw2 = $("s-pw2").value;
     if (pw.length < MIN_PW) return setErr("A senha precisa ter pelo menos " + MIN_PW + " caracteres.");
@@ -1440,11 +1446,244 @@ document.addEventListener("submit", async e => {
   }
 });
 
+/* ---------- extras: privacidade, alertas, onboarding, voz com confirmação, digital ---------- */
+const nowD = () => window.__now ? new Date(window.__now) : new Date();
+const LSG = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (_) { return d; } };
+const LSS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
+const ICON_EYE = `<svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const ICON_EYE_OFF = `<svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.1A9.8 9.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.3 6.4C3.6 8.2 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 4.2-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>`;
+const ICON_MIC = `<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`;
+const addDaysIso = (iso, k) => { const [y, m, d] = iso.split("-").map(Number), t = new Date(y, m - 1, d + k); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
+const normDesc = s => (s || "").toLowerCase().replace(/\(\d+\/\d+\)/g, "").replace(/\d+/g, "").replace(/\s+/g, " ").trim();
+const isCard = a => a.type === "Cartão de crédito";
+
+/* ----- diagnóstico inicial ----- */
+function diag() {
+  const td = today(), cm = td.slice(0, 7), dayN = Number(td.slice(8)), [y, m] = cm.split("-").map(Number), dim = daysIn(y, m);
+  const real = store.tx.filter(t => !t.planned && !t.ex), outs = real.filter(t => t.type === "out");
+  const out = { has: outs.length > 0, rec: [], top: null, proj: null, caps: [] };
+  if (!out.has) return out;
+  const g = {};
+  outs.forEach(t => { const k = normDesc(t.desc) || t.cat; const o = g[k] = g[k] || { desc: t.desc || t.cat, cat: t.cat, ms: new Set(), tot: 0 }; o.ms.add(t.date.slice(0, 7)); o.tot += t.cents; });
+  const known = new Set((store.recurring || []).map(r => normDesc(r.desc)));
+  out.rec = Object.values(g).filter(x => x.ms.size >= 2 && !known.has(normDesc(x.desc))).map(x => ({ desc: x.desc, cat: x.cat, cents: Math.round(x.tot / x.ms.size), n: x.ms.size })).sort((a, b) => b.cents - a.cents).slice(0, 5);
+  const months = [...new Set(outs.map(t => t.date.slice(0, 7)))].sort().slice(-3), nm = months.length;
+  const byCat = {}; outs.filter(t => months.includes(t.date.slice(0, 7)) && !t.fixed).forEach(t => { byCat[t.cat] = (byCat[t.cat] || 0) + t.cents / nm; });
+  const topc = Object.entries(byCat).sort((a, b) => b[1] - a[1])[0];
+  if (topc) out.top = { cat: topc[0], cents: Math.round(topc[1]), months: nm };
+  out.caps = ["Alimentação", "Transporte", "Lazer", "Compras", "Outros"].filter(k => byCat[k] > 0).map(k => ({ cat: k, avg: Math.round(byCat[k]), cap: Math.round(byCat[k] * .9 / 1000) * 1000 || 1000 }));
+  const cur = real.filter(t => t.date.startsWith(cm)), pl = store.tx.filter(t => t.planned && t.date.startsWith(cm) && t.date >= td);
+  const spent = sum(cur.filter(t => t.type === "out"), t => t.cents), varSpent = sum(cur.filter(t => t.type === "out" && !t.fixed), t => t.cents);
+  const plOut = sum(pl.filter(t => t.type === "out"), t => t.cents), plIn = sum(pl.filter(t => t.type === "in"), t => t.cents), inc = sum(cur.filter(t => t.type === "in"), t => t.cents);
+  const projOut = spent + plOut + Math.round(varSpent / Math.max(1, dayN) * (dim - dayN));
+  out.proj = { out: projOut, inc: inc + plIn, bal: inc + plIn - projOut, spent, left: dim - dayN };
+  return out;
+}
+let onb = { step: 1 }, onbShown = false;
+const GOALS = [["vermelho", "Sair do vermelho"], ["metas", "Economizar para metas"], ["impulso", "Controlar compras por impulso"], ["entender", "Entender para onde vai o dinheiro"]];
+function onbOpen(step) {
+  if (step) onb.step = step; const gs = store.prefs.goals || [];
+  let body = "";
+  if (onb.step === 1) body = `<h2>Bem-vindo ao Lança Fácil</h2><div class="muted">O app mostra para onde vai o seu dinheiro e ajuda a decidir antes de gastar. O que você quer agora? Pode marcar mais de um.</div>
+    ${GOALS.map(([k, l]) => `<button type="button" class="toggle" data-x="goal:${k}" aria-pressed="${gs.includes(k)}">${l}</button>`).join("")}
+    <button class="save" type="button" data-x="onb:2">Continuar</button><button class="ghost" type="button" data-x="onb:skip">Pular por agora</button>`;
+  else if (onb.step === 2) {
+    const d = diag();
+    if (!d.has) body = `<h2>Seu diagnóstico</h2><div class="muted">Ainda não há lançamentos reais para analisar. Lance suas despesas dos últimos meses ou importe o extrato do banco (CSV) e o app mostra recorrências, maior gasto, projeção do mês e tetos sugeridos.</div>
+      <button class="save" type="button" data-x="onb:csv">Importar extrato (CSV)</button><button class="ghost" type="button" data-x="onb:3">Continuar sem diagnóstico</button>`;
+    else {
+      const p = d.proj;
+      body = `<h2>Seu diagnóstico inicial</h2>
+      ${d.top ? `<div class="alert" style="background:var(--surface-solid);border:1px solid var(--line);color:var(--ink)"><b>Maior gasto variável:</b> ${esc(d.top.cat)}, em média ${brl(d.top.cents)} por mês (base: ${d.top.months} ${d.top.months > 1 ? "meses" : "mês"} de lançamentos).</div>` : ""}
+      <div class="alert" style="background:var(--surface-solid);border:1px solid var(--line);color:var(--ink)"><b>Projeção até o fim do mês (estimativa):</b> despesas de ${brl(p.out)}, receitas de ${brl(p.inc)}, saldo de ${p.bal < 0 ? "−" : ""}${brl(Math.abs(p.bal))}. Conta: o que já gastou + contas previstas + gasto variável médio por dia × ${p.left} dias que faltam.</div>
+      ${d.rec.length ? `<div><div class="muted" style="margin-bottom:4px">Cobranças que se repetem (hipótese a partir dos nomes e meses)</div>${d.rec.map(r => `<div class="row" style="display:flex;justify-content:space-between;gap:8px;font-size:14px"><span>${esc(r.desc)} <span class="muted">· ${esc(r.cat)}, ${r.n} meses</span></span><b class="num">${brl(r.cents)}</b></div>`).join("")}</div>` : `<div class="muted">Não achei cobranças repetidas ainda.</div>`}
+      ${d.caps.length ? `<div><div class="muted" style="margin-bottom:4px">Tetos sugeridos: 10% abaixo da sua média, arredondado</div>${d.caps.map(r => `<div class="row" style="display:flex;justify-content:space-between;gap:8px;font-size:14px"><span>${esc(r.cat)} <span class="muted">· média ${brl(r.avg)}</span></span><b class="num">${brl(r.cap)}</b></div>`).join("")}</div><button class="save" type="button" data-x="onb:apply">Aplicar esses tetos com um toque</button>` : ""}
+      <button class="ghost" type="button" data-x="onb:3">Continuar</button>`;
+    }
+  } else {
+    const tips = [gs.includes("vermelho") && "Para sair do vermelho: veja a aba Mais > Dicas e, se houver rotativo ou cheque especial, quite primeiro.", gs.includes("metas") && "Para suas metas: crie uma caixinha na aba Metas e ligue o aporte mensal.", gs.includes("impulso") && "Para controlar impulso: use a aba Simular antes de comprar e o lembrete de reflexão de 30 dias.", gs.includes("entender") && "Para entender seus gastos: lance tudo por uma semana, de preferência por voz, e veja o Resumo."].filter(Boolean);
+    body = `<h2>Tudo pronto</h2>${tips.length ? tips.map(t => `<div class="alert" style="background:var(--surface-solid);border:1px solid var(--line);color:var(--ink)">${t}</div>`).join("") : `<div class="muted">Você pode refazer este diagnóstico quando quiser em Mais > Ajustes.</div>`}
+      <button class="save" type="button" data-x="onb:done">Começar a usar</button>`;
+  }
+  $("modal").innerHTML = `<div class="scrim" id="onbScrim"><div class="sheet more" id="onbSheet" role="dialog" aria-label="Primeiros passos">${body}<div class="muted" style="text-align:center">Passo ${onb.step} de 3</div></div></div>`;
+}
+function onbFinish() { store.prefs.onboarded = true; save(); $("modal").innerHTML = ""; render(); }
+
+/* ----- alertas dentro do app (teto de 2 informativos por dia) ----- */
+const quiet = () => { const d = nowD(), h = d.getHours(), w = d.getDay(); return h >= 22 || h < 8 || w === 0 || w === 6; };
+function alertList() {
+  const td = today(), dis = LSG("lf.dis", {}), crit = [], info = [];
+  const liquid = sum(accBalances(ym).filter(r => !isCard(r.a)), r => r.bal);
+  const due3 = sum(store.tx.filter(t => t.planned && t.type === "out" && t.date <= addDaysIso(td, 3)), t => t.cents);
+  if (due3 > 0 && due3 > liquid) crit.push({ key: "neg3:" + td, cls: "bad", text: `Risco de saldo negativo: as contas previstas até ${fmtDate(addDaysIso(td, 3))} somam ${brl(due3)} e o saldo disponível é ${liquid < 0 ? "−" : ""}${brl(Math.abs(liquid))}.`, acts: [["Ver contas", "go:lanc"], ["Resgatar da caixinha", "go:metas"]] });
+  const subs = {}; store.tx.filter(t => t.type === "out" && t.cat === "Assinaturas" && t.date.startsWith(td.slice(0, 7)) && !t.ex).forEach(t => { (subs[normDesc(t.desc)] = subs[normDesc(t.desc)] || []).push(t); });
+  Object.entries(subs).filter(([k, v]) => k && v.length > 1).forEach(([k, v]) => crit.push({ key: "dup:" + k + ":" + td.slice(0, 7), cls: "bad", text: `Assinatura possivelmente duplicada: "${v[0].desc}" aparece ${v.length} vezes neste mês (${brl(sum(v, t => t.cents))}).`, acts: [["Marcar para cancelar", "canc:" + k + "|" + v[0].desc], ["Ignorar", "dis:dup:" + k + ":" + td.slice(0, 7)]] }));
+  (store.prefs.cancelar || []).forEach(c => crit.push({ key: "canc:" + c.id, cls: "", text: `Lembrete: cancelar a assinatura "${c.desc}".`, acts: [["Já cancelei", "cancdone:" + c.id]], fixed: true }));
+  const dt = nowD(), lazer = (store.budgets || {})["Lazer"];
+  if (dt.getDay() === 5 && lazer) {
+    const wk = lazer / 4.345, from = addDaysIso(td, -4), sp = sum(store.tx.filter(t => !t.planned && t.type === "out" && t.cat === "Lazer" && t.date >= from && t.date <= td), t => t.cents), sob = Math.round(wk - sp);
+    const cx = store.caixinhas.find(c => c.id === (store.roundup || {}).cx) || store.caixinhas[0];
+    if (sob >= wk * .3 && sob >= 100) info.push({ key: "sob:" + td, cls: "", text: `Sexta-feira: sobrou cerca de ${brl(sob)} do seu lazer desta semana (estimativa: teto do mês ÷ 4,345 semanas).`, acts: cx ? [["Guardar em " + cx.name, "sob:" + cx.id + ":" + sob], ["Ok", "dis:sob:" + td]] : [["Ok", "dis:sob:" + td]] });
+  }
+  (store.reflex || []).filter(x => x.until <= td).forEach(x => info.push({ key: "refl:" + x.id, cls: "", text: `${x.item} (${brl(x.cents)}): passaram 30 dias da simulação. Ainda quer?`, acts: [["Simular de novo", "rf:sim:" + x.id], ["Virar meta", "rf:goal:" + x.id], ["Descartar", "rf:del:" + x.id]] }));
+  store.caixinhas.filter(c => c.target && cxSaved(c.id) >= c.target).forEach(c => info.push({ key: "meta:" + c.id, cls: "ok", text: `Meta atingida: ${c.name}, ${brl(c.target)}. Parabéns!`, acts: [["Definir nova meta", "go:metas"], ["Ok", "dis:meta:" + c.id]] }));
+  return { crit: crit.filter(a => a.fixed || !dis[a.key]), info: info.filter(a => !dis[a.key]) };
+}
+function alertCenter() {
+  const { crit, info } = alertList(), q = quiet();
+  let ac = LSG("lf.acount", {}); if (ac.day !== today()) ac = { day: today(), ids: [] };
+  const shown = [];
+  if (!q) { for (const a of info) { if (ac.ids.includes(a.key)) shown.push(a); } for (const a of info) { if (!ac.ids.includes(a.key) && ac.ids.length < 2) { ac.ids.push(a.key); shown.push(a); } } LSS("lf.acount", ac); }
+  const all = [...crit, ...shown]; if (!all.length) return "";
+  const btn = (k, l) => `<button class="ghost" data-x="${esc(k)}" style="padding:5px 10px;font-size:13px">${esc(l)}</button>`;
+  return `<section class="card" id="alertC"><h2>Avisos de hoje</h2>${all.map(a => `<div class="alert ${a.cls}">${esc(a.text)}<div class="acts" style="justify-content:flex-start;margin-top:8px;flex-wrap:wrap">${a.acts.map(([l, k]) => btn(k, l)).join("")}</div></div>`).join("")}
+    <div class="muted">No máximo 2 avisos informativos por dia. Alertas de risco aparecem sempre. Os avisos aparecem aqui dentro do app quando você abre (avisos no celular fechado precisam de um servidor).</div></section>`;
+}
+
+/* ----- voz com cartão de confirmação ----- */
+let vq = null, vqT = 0, vqUndo = null, vqUndoT = 0;
+const WD = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+function voiceExtra(txt) {
+  const s = txt.toLowerCase(), td = today(); let date = td;
+  if (/anteontem/.test(s)) date = addDaysIso(td, -2); else if (/ontem/.test(s)) date = addDaysIso(td, -1);
+  else { const i = WD.findIndex(w => new RegExp("\\b" + w + "(-feira)?\\b").test(s)); if (i >= 0) { const cur = nowD().getDay(); let back = (cur - i + 7) % 7; if (back === 0) back = 7; date = addDaysIso(td, -back); } }
+  const pay = /\bpix\b/.test(s) ? "Pix" : /d[eé]bito/.test(s) ? "Débito" : /cr[eé]dito|cart[aã]o/.test(s) ? "Crédito" : /dinheiro|esp[eé]cie/.test(s) ? "Dinheiro" : "";
+  const want = pay === "Crédito" ? a => isCard(a) : pay === "Dinheiro" ? a => /Carteira/.test(a.type) : pay ? a => a.type === "Conta corrente" : null;
+  const acc = (want && store.accounts.find(want)) || store.accounts.find(a => a.id === store.lastAcc) || store.accounts[0];
+  return { date, pay, acc: acc.id, accName: acc.name };
+}
+function vqRender() {
+  const el = $("vcard"); if (!el) return;
+  if (vqUndo) { el.innerHTML = `<div class="vcard"><div>${esc(vqUndo.msg)}</div><div class="acts"><button class="ghost" data-x="vundo">Desfazer</button></div></div>`; return; }
+  if (!vq) { el.innerHTML = ""; return; }
+  if (vq.listening) { el.innerHTML = `<div class="vcard"><div>Ouvindo… fale agora. Ex.: "gastei 45 reais no mercado no Pix".</div><div class="acts"><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`; return; }
+  const p = vq.p;
+  if (!p.cents) { el.innerHTML = `<div class="vcard"><div>Não entendi o valor. <b>Qual foi o valor?</b></div><form id="vVal" class="inline" novalidate><input id="v-val" inputmode="decimal" placeholder="0,00" autocomplete="off"><button class="save" type="submit">OK</button></form><div class="acts"><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`; setTimeout(() => $("v-val") && $("v-val").focus(), 50); return; }
+  el.innerHTML = `<div class="vcard" style="border-color:${p.type === "in" ? "var(--in)" : "var(--out)"}"><div><b>${p.type === "in" ? "Receita" : "Despesa"} de ${brl(p.cents)}</b><br>${esc(p.desc || "Sem descrição")} · ${esc(p.cat)} · ${p.date === today() ? "hoje" : fmtDate(p.date)}${p.pay ? " · " + esc(p.pay) : ""} · ${esc(p.accName)}</div>
+    <div class="muted">Salvando em <b id="vcount">${vq.left}</b> segundos…</div><div class="acts"><button class="ghost" data-x="vedit">Editar</button><button class="ghost" data-x="vcancel">Desfazer</button></div></div>`;
+}
+function vqStart() {
+  clearInterval(vqT); clearTimeout(vqUndoT); vqUndo = null; vq = { listening: true }; vqRender();
+  try {
+    const rec = new SR(); rec.lang = "pt-BR"; rec.interimResults = false; rec.maxAlternatives = 1;
+    rec.onresult = ev => vqGot(ev.results[0][0].transcript);
+    rec.onerror = () => { vq = null; vqRender(); flash = "Não consegui ouvir. Confira a permissão do microfone."; $("vcard").innerHTML = `<div class="vcard"><div>${flash}</div></div>`; setTimeout(() => { if (!vq) $("vcard").innerHTML = ""; }, 3500); };
+    rec.onend = () => { if (vq && vq.listening) { vq = null; vqRender(); } };
+    rec.start();
+  } catch (_) { vq = null; vqRender(); }
+}
+function vqGot(txt) {
+  const v = parseVoice(txt), x = voiceExtra(txt);
+  vq = { p: { type: v.type, cents: parseMoney(v.val || ""), desc: v.desc, cat: v.cat, ...x }, left: 3 };
+  vqRender(); if (vq.p.cents) vqTick();
+}
+function vqTick() {
+  clearInterval(vqT);
+  vqT = setInterval(() => { if (!vq || !vq.p) return clearInterval(vqT); vq.left--; if (vq.left <= 0) { clearInterval(vqT); vqCommit(); } else { const c = $("vcount"); if (c) c.textContent = vq.left; } }, 1000);
+}
+function vqCommit() {
+  const p = vq.p; vq = null; if (store.example) clearExample();
+  const nt = { id: uid(), date: p.date, type: p.type, cat: p.cat, desc: p.desc, cents: p.cents, fixed: false, acc: p.acc, planned: false };
+  store.tx.push(nt); store.lastAcc = p.acc; const tr = p.type === "out" ? roundupFor(nt) : ""; save();
+  vqUndo = { id: nt.id, msg: `Salvo: ${p.type === "in" ? "receita" : "despesa"} de ${brl(p.cents)}.${tr}` }; clearTimeout(vqUndoT); vqUndoT = setTimeout(() => { vqUndo = null; vqRender(); }, 7000);
+  render(); vqRender();
+}
+function vqUndoDo() {
+  if (!vqUndo) return; const id = vqUndo.id; vqUndo = null; clearTimeout(vqUndoT);
+  (store.del = store.del || []).push(id); store.cxmov.filter(m => m.tx === id).forEach(m => store.del.push(m.id)); store.cxmov = store.cxmov.filter(m => m.tx !== id); store.tx = store.tx.filter(t => t.id !== id); save(); render(); vqRender();
+}
+
+/* ----- digital (WebAuthn), só como atalho do PIN neste aparelho ----- */
+let bioAvail = false;
+if (window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable) PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(v => { bioAvail = !!v; }).catch(() => {});
+const hasBio = () => bioAvail && !!LSG("lf.bio", "");
+const bytesToB64u = b => b64(b).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const b64uToBytes = s => unb64(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
+async function bioRegister() {
+  const cred = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: "Lança Fácil" }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: "usuario", displayName: "Usuário" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" }, timeout: 60000 } });
+  LSS("lf.bio", bytesToB64u(cred.rawId));
+}
+async function bioCheck() {
+  await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{ type: "public-key", id: b64uToBytes(LSG("lf.bio", "")) }], userVerification: "required", timeout: 60000 } });
+}
+
+/* ----- exportar e excluir (LGPD) ----- */
+function downloadText(name, txt, type) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([txt], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+function exportAllJson() { const txt = JSON.stringify({ exportadoEm: new Date().toISOString(), email: user ? user.email || "" : "", dados: store }, null, 2); downloadText(`lancafacil-meus-dados-${today()}.json`, txt, "application/json"); }
+function exportCsv() {
+  const q = v => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`, acc = id => (store.accounts.find(a => a.id === id) || {}).name || "";
+  const rows = [["data", "tipo", "categoria", "descricao", "valor", "conta", "fixa", "prevista"].join(";")].concat([...store.tx].sort((a, b) => a.date.localeCompare(b.date)).map(t => [t.date, t.type === "in" ? "receita" : "despesa", t.cat, t.desc, (t.cents / 100).toFixed(2).replace(".", ","), acc(t.acc), t.fixed ? "sim" : "nao", t.planned ? "sim" : "nao"].map(q).join(";")));
+  downloadText(`lancafacil-lancamentos-${today()}.csv`, "﻿" + rows.join("\n"), "text/csv;charset=utf-8");
+}
+function lgpdCard() {
+  const sure = armed === "delacct";
+  return `<section class="card more"><h2>Privacidade e seus dados (LGPD)</h2>
+    <button class="toggle" data-x="hide" aria-pressed="${HIDE}">${HIDE ? "Valores escondidos (R$ ••••)" : "Esconder valores na tela"}</button>
+    ${CLOUD && hasPin() && bioAvail ? `<button class="ghost" data-x="${hasBio() ? "bio:off" : "bio:on"}">${hasBio() ? "Desativar entrada por digital" : "Ativar entrada por digital"}</button><div class="muted">A digital só substitui o PIN neste aparelho, usando o desbloqueio do próprio celular. Ela não criptografa os dados.</div>` : (CLOUD ? `<div class="muted">Entrada por digital: ative o PIN primeiro, em Conta e segurança. Só aparece em celulares com digital configurada.</div>` : "")}
+    <div class="muted">Você pode levar uma cópia de tudo e pedir a exclusão a qualquer momento.</div>
+    <div class="two"><button class="ghost" data-x="exp:json">Exportar tudo (JSON)</button><button class="ghost" data-x="exp:csv">Exportar lançamentos (CSV)</button></div>
+    <button class="ghost" data-x="onb:redo">Refazer o diagnóstico inicial</button>
+    <button class="ghost" data-x="delacct" style="color:var(--out);border-color:var(--out)">${sure ? "Toque de novo para apagar tudo para sempre" : (CLOUD ? "Excluir minha conta e todos os dados" : "Apagar todos os dados deste aparelho")}</button>
+    <div class="err" id="xerr">${esc(flash)}</div>
+    <div class="disc">${CLOUD ? "Excluir apaga os seus lançamentos na nuvem, a cópia deste aparelho e o seu cadastro de e-mail. Não dá para desfazer." : "Apagar remove tudo deste aparelho. Não dá para desfazer; baixe um backup antes se quiser guardar."}</div></section>`;
+}
+async function deleteEverything() {
+  let msg = "";
+  if (CLOUD) {
+    let rpcOk = false; try { const r = await sb.rpc("excluir_minha_conta"); rpcOk = !r.error; } catch (_) {}
+    if (!rpcOk) { try { await sb.from("dados").delete().eq("user_id", user.id); } catch (_) {} msg = "Seus lançamentos foram apagados da nuvem. O cadastro de e-mail ainda existe porque a exclusão de conta não está ativada no servidor."; }
+    else msg = "Conta e dados excluídos.";
+    try { Object.keys(localStorage).filter(k => /^lancafacil\.|^lf\./.test(k)).forEach(k => localStorage.removeItem(k)); } catch (_) {}
+    await signOutNow(); authMsg = msg; render();
+  } else {
+    try { Object.keys(localStorage).filter(k => /^lancafacil\.|^lf\./.test(k)).forEach(k => localStorage.removeItem(k)); } catch (_) {}
+    key = null; store = null; $("modal").innerHTML = ""; mode = "setup"; render();
+  }
+}
+
+/* ----- cliques e envios dos extras ----- */
+function xClick(t) {
+  const x = t.dataset.x; if (!x) return false;
+  const [k, a, b] = x.split(":");
+  if (k === "hide") { HIDE = !HIDE; try { localStorage.setItem("lf.hide", HIDE ? "1" : "0"); } catch (_) {} render(); return true; }
+  if (k === "vmic") { vqStart(); return true; }
+  if (k === "vcancel") { clearInterval(vqT); vq = null; vqRender(); return true; }
+  if (k === "vundo") { vqUndoDo(); return true; }
+  if (k === "vedit") { clearInterval(vqT); const p = vq.p; vq = null; vqRender(); openSheet(p.type, { val: (p.cents / 100).toFixed(2).replace(".", ","), desc: p.desc, cat: p.cat, date: p.date, acc: p.acc }); return true; }
+  if (k === "goal") { const g = store.prefs.goals = store.prefs.goals || []; const i = g.indexOf(a); if (i >= 0) g.splice(i, 1); else g.push(a); onbOpen(); return true; }
+  if (k === "onb") {
+    if (a === "2" || a === "3") onbOpen(Number(a));
+    else if (a === "apply") { const d = diag(); d.caps.forEach(c => { if (!store.budgets[c.cat]) store.budgets[c.cat] = c.cap; }); save(); flash = ""; onbOpen(3); }
+    else if (a === "csv") { store.prefs.onboarded = true; save(); $("modal").innerHTML = ""; tab = "mais"; sub = "ajustes"; render(); }
+    else if (a === "redo") { onb = { step: 1 }; onbOpen(1); }
+    else onbFinish();
+    return true;
+  }
+  if (k === "go") { tab = a; flash = ""; render(); window.scrollTo(0, 0); return true; }
+  if (k === "dis") { const d = LSG("lf.dis", {}); d[x.slice(4)] = 1; LSS("lf.dis", d); render(); return true; }
+  if (k === "canc") { const [key, desc] = x.slice(5).split("|"); (store.prefs.cancelar = store.prefs.cancelar || []).push({ id: uid(), desc }); const d = LSG("lf.dis", {}); d["dup:" + key + ":" + today().slice(0, 7)] = 1; LSS("lf.dis", d); save(); render(); return true; }
+  if (k === "cancdone") { store.prefs.cancelar = (store.prefs.cancelar || []).filter(c => c.id !== a); save(); render(); return true; }
+  if (k === "sob") { const c = store.caixinhas.find(y => y.id === a), v = Number(b); if (c && v > 0) { store.cxmov.push({ id: uid(), cx: c.id, date: today(), cents: v, kind: "in", acc: store.lastAcc || store.accounts[0].id }); const d = LSG("lf.dis", {}); d["sob:" + today()] = 1; LSS("lf.dis", d); save(); flash = `Guardado ${brl(v)} em ${c.name}.`; render(); } return true; }
+  if (k === "rf") { return simClick({ dataset: { rf: x.slice(3) } }) || true; }
+  if (k === "exp") { if (a === "json") exportAllJson(); else exportCsv(); return true; }
+  if (k === "delacct") { if (armed === "delacct") { armed = null; deleteEverything(); } else { armed = "delacct"; render(); } return true; }
+  if (k === "bio") {
+    (async () => { try { if (a === "on") { await bioRegister(); flash = "Entrada por digital ativada."; } else { try { localStorage.removeItem("lf.bio"); } catch (_) {} flash = "Entrada por digital desativada."; } } catch (_) { flash = "Não consegui ativar a digital. Confira se ela está configurada no celular."; } render(); })(); return true;
+  }
+  if (k === "bioin") { bioCheck().then(() => { mode = "app"; startIdle(); render(); }).catch(() => { const e = $("gerr"); if (e) e.textContent = "Digital não reconhecida. Use o PIN."; }); return true; }
+  return false;
+}
+async function xSubmit(id) {
+  if (id === "vVal") { const c = parseMoney($("v-val").value); if (c > 0) { vq.p.cents = c; vq.left = 3; vqRender(); vqTick(); } return true; }
+  return false;
+}
+
 /* ---------- cliques ---------- */
 document.addEventListener("click", e => {
   const t = e.target.closest("button"); if (!t) return;
   if (CLOUD && cloudClick(t)) return;
   if (simClick(t)) return;
+  if (xClick(t)) return;
   if (t.dataset.show) { const i = $(t.dataset.show); const show = i.type === "password"; i.type = show ? "text" : "password"; t.textContent = show ? "Ocultar" : "Mostrar"; }
   else if (t.dataset.act === "lock") lock();
   else if (t.dataset.sub) { sub = t.dataset.sub; flash = ""; render(); }

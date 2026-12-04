@@ -27,3 +27,19 @@ create policy "apagar os proprios dados" on public.dados
 
 revoke all on public.dados from anon;
 grant select, insert, update, delete on public.dados to authenticated;
+
+-- Exclusão de conta pelo próprio usuário (LGPD). Rode este trecho no SQL Editor do Supabase.
+create or replace function public.excluir_minha_conta()
+returns void
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  if auth.uid() is null then raise exception 'não autenticado'; end if;
+  delete from public.dados where user_id = auth.uid();
+  delete from auth.users where id = auth.uid();
+end;
+$$;
+revoke all on function public.excluir_minha_conta() from public, anon;
+grant execute on function public.excluir_minha_conta() to authenticated;
