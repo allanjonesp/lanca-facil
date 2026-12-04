@@ -185,6 +185,8 @@ input[type=file] { padding: 10px; font-size: 14px; }
 .rec { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 10px 0; border-top: 1px solid var(--line); align-items: center; }
 .rec:first-of-type { border-top: 0; }
 .tbtns { display: flex; gap: 8px; }
+.inst { position: fixed; left: 12px; right: 12px; top: calc(10px + env(safe-area-inset-top, 0px)); z-index: 80; max-width: 520px; margin: 0 auto; background: var(--surface-solid); border: 1px solid var(--accent); border-radius: 16px; padding: 12px 14px; display: grid; gap: 8px; box-shadow: 0 10px 40px #0007; font-size: 14px; }
+.inst .acts { justify-content: flex-end; }
 .vcard { position: fixed; left: 12px; right: 12px; bottom: 92px; z-index: 60; max-width: 520px; margin: 0 auto; background: var(--surface-solid); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; display: grid; gap: 8px; box-shadow: 0 10px 40px #0007; font-size: 14px; }
 .mic { display: flex; gap: 8px; align-items: center; }
 .mic .ghost { flex: 1; }
@@ -1243,7 +1245,7 @@ function legacyCard() {
     <form id="legacyMerge" class="more" novalidate>${lg.k2 ? pwField("m-pw", "Senha que você usava antes neste aparelho", "current-password") : ""}<div class="err" id="gerr">${esc(flash)}</div><button class="save" type="submit" id="gbtn">Trazer para a minha conta</button></form></section>`;
 }
 function viewAjustes() {
-  return `${legacyCard()}${lgpdCard()}${CLOUD ? cloudSecurity() : `<section class="card more"><h2>Segurança</h2>
+  return `${installCard()}${legacyCard()}${lgpdCard()}${CLOUD ? cloudSecurity() : `<section class="card more"><h2>Segurança</h2>
       ${key ? `<div class="muted">O app bloqueia sozinho depois de 5 minutos sem uso, ou 1 minuto depois de você sair dele.</div>
       <button class="ghost" data-act="lock">Bloquear agora</button>
       <form id="chgpw" class="more" novalidate>
@@ -2058,6 +2060,45 @@ document.addEventListener("change", e => {
   } else mode = has2 ? "lock" : "setup";
   render();
 })();
+/* ---------- instalar na tela inicial ---------- */
+let deferredInstall = null;
+const isStandalone = () => (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
+const UA = navigator.userAgent || "";
+const isIOS = /iPhone|iPad|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1);
+const isInApp = /FBAN|FBAV|Instagram|WhatsApp|Line\/|Messenger|; wv\)|Telegram|MicroMessenger/i.test(UA);
+const isSafariIOS = isIOS && /Safari/.test(UA) && !/CriOS|FxiOS|EdgiOS|OPiOS|FBAN|FBAV|Instagram/.test(UA);
+function installInfo() {
+  if (isStandalone()) return null;
+  if (isInApp) return { kind: "inapp", text: "Para instalar o Lança Fácil, abra este endereço direto no " + (isIOS ? "Safari" : "Chrome") + " do celular. Aqui dentro de outro app a opção não aparece." };
+  if (deferredInstall) return { kind: "prompt", text: "Instale o Lança Fácil no celular: abre como app, em tela cheia, direto da tela inicial." };
+  if (isIOS) return isSafariIOS ? { kind: "ios", text: "Para instalar no iPhone: toque em Compartilhar (o quadrado com a seta para cima) e depois em “Adicionar à Tela de Início”." } : { kind: "inapp", text: "No iPhone, a instalação só funciona pelo Safari. Abra este endereço no Safari e use Compartilhar > Adicionar à Tela de Início." };
+  return null;
+}
+function installActs(kind, close) {
+  return (kind === "prompt" ? `<button class="save" data-inst="go" style="padding:8px 14px">Instalar app</button>` : kind === "inapp" ? `<button class="ghost" data-inst="copy" style="padding:8px 14px">Copiar endereço</button>` : "") + (close ? `<button class="ghost" data-inst="no" style="padding:8px 14px">${kind === "ios" ? "Entendi" : "Agora não"}</button>` : "");
+}
+function installCard() {
+  const i = installInfo(); if (!i) return "";
+  return `<section class="card more"><h2>Instalar no celular</h2><div class="muted">${esc(i.text)}</div><div class="acts" style="justify-content:flex-start">${installActs(i.kind, false)}</div><div class="muted" id="instmsg"></div></section>`;
+}
+function installBar() {
+  let el = document.getElementById("inst"); const i = installInfo(), snooze = LSG("lf.inst", 0);
+  if (!i || Date.now() < snooze) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement("div"); el.id = "inst"; el.className = "inst"; el.setAttribute("role", "region"); el.setAttribute("aria-label", "Instalar o app"); document.body.appendChild(el); }
+  el.innerHTML = `<div><b>Instalar o Lança Fácil</b><br>${esc(i.text)}</div><div class="acts">${installActs(i.kind, true)}</div>`;
+}
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); deferredInstall = e; installBar(); if (mode === "app" && tab === "mais" && sub === "ajustes") render(); });
+window.addEventListener("appinstalled", () => { deferredInstall = null; LSS("lf.inst", Date.now() + 365 * 864e5); installBar(); });
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-inst]"); if (!b) return;
+  const k = b.dataset.inst;
+  if (k === "go" && deferredInstall) { const d = deferredInstall; deferredInstall = null; try { d.prompt(); const r = await d.userChoice; if (r && r.outcome === "dismissed") LSS("lf.inst", Date.now() + 3 * 864e5); } catch (_) {} installBar(); if (mode === "app") render(); }
+  else if (k === "no") { LSS("lf.inst", Date.now() + 7 * 864e5); installBar(); }
+  else if (k === "copy") { const url = location.href.split("#")[0], m = document.getElementById("instmsg"); (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(() => { if (m) m.textContent = "Endereço copiado. Cole no " + (isIOS ? "Safari." : "Chrome."); else b.textContent = "Copiado"; }).catch(() => { prompt("Copie este endereço e abra no navegador:", url); }); }
+});
+setTimeout(installBar, 1500);
+if (window.matchMedia) { try { matchMedia("(display-mode: standalone)").addEventListener("change", installBar); } catch (_) {} }
+
 if ("serviceWorker" in navigator) {
   const hadSW = !!navigator.serviceWorker.controller; let reloaded = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadSW && !reloaded) { reloaded = true; location.reload(); } });
