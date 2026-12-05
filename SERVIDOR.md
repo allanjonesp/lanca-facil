@@ -28,7 +28,7 @@ Na aba Dicas aparece "Analisar meu mês com o Claude", e, na aba Lançar e na te
 
 ## O que sai do aparelho
 - Análise: só o resumo mostrado na tela antes do envio (totais por categoria e por mês, sem descrição dos lançamentos).
-- Documento: o PDF, a foto reduzida ou o texto, só depois de você tocar em "Ler com o Claude". Ele não é guardado no app. Sem o servidor, "Ler só neste aparelho" lê PDFs com texto sem enviar nada para fora.
+- Documento: o PDF, a foto reduzida ou o texto, só depois de você tocar em "Ler com o Claude". Ele não é guardado no app. Sem o servidor, "Ler neste aparelho" lê PDFs, fotos e PDFs escaneados sem enviar nada para fora (leitura mais simples).
 
 ## Proteções do servidor
 - Só aceita pedidos de quem tem o código de acesso e vem do endereço permitido.
