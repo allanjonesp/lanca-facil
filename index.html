@@ -1517,15 +1517,54 @@ function docStart(f) {
   const kind = docKind(f), kb = Math.max(1, Math.round(f.size / 1024));
   if (!kind) { docModal(`<div class="err">Esse tipo de arquivo não é aceito. Use PDF, foto (JPG, PNG) ou texto.</div><button class="ghost" id="docCancel">Fechar</button>`); $("docCancel").onclick = () => { $("modal").innerHTML = ""; }; return; }
   docModal(`<div class="muted">${esc(f.name)} · ${kb} KB</div>
-    ${aiReady() ? `<div class="muted">Para ler com o Claude, o documento é enviado ao seu servidor e ao Claude. Ele pode ter CPF, endereço e outros dados pessoais. Não fica guardado no app.</div><button class="save" id="docAI">Ler com o Claude</button>` : `<div class="muted">${kind === "image" ? "Fotos e PDFs escaneados só podem ser lidos com o Claude. Conecte o assistente em Ajustes (passo a passo em SERVIDOR.md)." : "Para ler também fotos e PDFs escaneados com o Claude, conecte o assistente em Ajustes."}</div>`}
-    ${kind !== "image" ? `<button class="ghost" id="docLocal">Ler só neste aparelho</button><div class="muted">Funciona com PDF que tem texto selecionável. Nada sai do aparelho. A leitura é mais simples, então confira os dados.</div>` : ""}
+    ${aiReady() ? `<div class="muted">Para ler com o Claude, o documento é enviado ao seu servidor e ao Claude. Ele pode ter CPF, endereço e outros dados pessoais. Não fica guardado no app.</div><button class="save" id="docAI">Ler com o Claude</button>` : ""}
+    <button class="${aiReady() ? "ghost" : "save"}" id="docLocal">${kind === "image" ? "Ler a foto neste aparelho" : "Ler neste aparelho"}</button>
+    <div class="muted">Nada sai do aparelho. ${kind === "image" ? "Usa reconhecimento de texto: funciona melhor com print ou foto reta, nítida e bem iluminada. Na primeira vez baixa cerca de 5 MB (depois funciona sem internet)." : "Lê o texto do PDF; se for uma imagem escaneada, usa reconhecimento de texto (baixa cerca de 5 MB na primeira vez)."} A leitura é mais simples que a do Claude, então confira os dados.${aiReady() ? "" : " Para uma leitura melhor, conecte o assistente Claude em Ajustes (passo a passo em SERVIDOR.md)."}</div>
     <div class="err" id="docErr"></div><button class="ghost" id="docCancel">Cancelar</button>`);
   $("docCancel").onclick = () => { $("modal").innerHTML = ""; };
   const busy = t => { $("docErr").className = "muted"; $("docErr").textContent = t; ["docAI", "docLocal"].forEach(id => { const b = $(id); if (b) b.disabled = true; }); };
   const fail = m => { const e = $("docErr"); if (!e) return; e.className = "err"; e.textContent = m; ["docAI", "docLocal"].forEach(id => { const b = $(id); if (b) b.disabled = false; }); };
   if ($("docAI")) $("docAI").onclick = async () => { busy("Lendo o documento com o Claude…"); try { docFinish(await docViaAI(f, kind), "Lido com o Claude. Confira os dados antes de salvar."); } catch (e) { fail(e.message || "Não consegui ler o documento."); } };
-  if ($("docLocal")) $("docLocal").onclick = async () => { busy("Lendo o documento neste aparelho…"); try { const t = kind === "pdf" ? await pdfText(f) : await f.text(); if (t.replace(/\s/g, "").length < 20) throw new Error("Esse PDF não tem texto para ler (parece uma imagem escaneada). Use “Ler com o Claude” ou lance à mão."); docFinish(parseDocText(t), "Lido neste aparelho. A leitura é simples: confira valor, data e favorecido antes de salvar."); } catch (e) { fail(e.message || "Não consegui ler o documento."); } };
+  if ($("docLocal")) $("docLocal").onclick = async () => {
+    busy("Lendo o documento neste aparelho…");
+    try {
+      let t = "", ocr = false;
+      if (kind === "image") { t = await ocrFile(f, kind, busy); ocr = true; }
+      else if (kind === "pdf") { t = await pdfText(f); if (t.replace(/\s/g, "").length < 20) { t = await ocrFile(f, kind, busy); ocr = true; } }
+      else t = await f.text();
+      if (t.replace(/\s/g, "").length < 15) throw new Error("Não consegui ler texto nesse arquivo. Tente uma foto mais nítida e reta, ou lance à mão.");
+      docFinish(parseDocText(ocr ? ocrFix(t) : t), (ocr ? "Lido por reconhecimento de texto neste aparelho. Pode haver erros: " : "Lido neste aparelho. A leitura é simples: ") + "confira valor, data e favorecido antes de salvar.");
+    } catch (e) { fail(e.message || "Não consegui ler o documento."); }
+  };
 }
+/* OCR local (tesseract.js, em vendor/ocr): lê fotos e PDFs escaneados sem enviar nada para fora */
+let ocrLib = null;
+function loadOCR() {
+  if (window.Tesseract) return Promise.resolve();
+  return ocrLib || (ocrLib = new Promise((ok, no) => { const sc = document.createElement("script"); sc.src = "vendor/ocr/tesseract.min.js"; sc.onload = ok; sc.onerror = () => { ocrLib = null; no(new Error("Não consegui carregar o leitor de texto. Confira a internet e tente de novo.")); }; document.head.appendChild(sc); }));
+}
+function prepCanvas(src, w, h) {
+  const k = Math.min(2.5, Math.max(0.5, 1700 / Math.max(w, h))), cv = document.createElement("canvas"); cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+  const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.filter = "grayscale(1) contrast(1.35)"; g.drawImage(src, 0, 0, cv.width, cv.height); return cv;
+}
+async function ocrFile(f, kind, busy) {
+  await loadOCR(); let cv;
+  if (kind === "image") {
+    cv = await new Promise((ok, no) => { const img = new Image(), u = URL.createObjectURL(f); img.onload = () => { ok(prepCanvas(img, img.naturalWidth, img.naturalHeight)); URL.revokeObjectURL(u); }; img.onerror = () => no(new Error("Não consegui abrir essa imagem.")); img.src = u; });
+  } else {
+    const pdfjs = await import("./vendor/pdfjs/pdf.min.mjs"); pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdfjs/pdf.worker.min.mjs", location.href).href;
+    let doc; try { doc = await pdfjs.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise; } catch (_) { throw new Error("Não consegui abrir esse PDF. Ele pode estar protegido por senha."); }
+    try { const pg = await doc.getPage(1), vp = pg.getViewport({ scale: 2 }), raw = document.createElement("canvas"); raw.width = Math.round(vp.width); raw.height = Math.round(vp.height);
+      await pg.render({ canvasContext: raw.getContext("2d"), viewport: vp }).promise; cv = prepCanvas(raw, raw.width, raw.height); } catch (_) { throw new Error("Não consegui ler texto nesse PDF. Ele parece vazio ou protegido."); }
+  }
+  const abs = x => new URL(x, location.href).href; let wk;
+  try {
+    wk = await window.Tesseract.createWorker("por", 1, { workerPath: abs("vendor/ocr/worker.min.js"), corePath: abs("vendor/ocr/tesseract-core-simd-lstm.wasm.js"), langPath: abs("vendor/ocr"), gzip: true, cacheMethod: "none", logger: m => { if (m.status === "recognizing text") busy("Lendo o texto… " + Math.round(m.progress * 100) + "%"); } });
+    return (await wk.recognize(cv)).data.text || "";
+  } catch (e) { throw new Error(/Não consegui/.test(e.message) ? e.message : "Não consegui ler o texto desse arquivo neste aparelho. Tente outra foto, ou use “Ler com o Claude”."); }
+  finally { if (wk) { try { await wk.terminate(); } catch (_) {} } }
+}
+const ocrFix = t => t.replace(/\bR[S5§]\s?(?=\d)/g, "R$ ").replace(/[|¦]/g, "I");
 async function docViaAI(f, kind) {
   let doc;
   if (kind === "image") doc = { media_type: "image/jpeg", data: await resizeImage(f) };
@@ -1577,11 +1616,19 @@ function parseDocText(raw) {
   const type = /voce recebeu|pix recebido|comprovante de recebimento|transferencia recebida|deposito recebido|credito recebido/.test(low) ? "in" : "out";
   const labels = type === "in" ? /^(origem|remetente|pagador|quem pagou|de)\b/i : /^(destino|favorecido|benefici[aá]rio|recebedor|destinat[aá]rio|estabelecimento|para|loja|cedente)\b/i;
   let who = "";
+  const isLab = l => /^(nome|raz[aã]o social|nome fantasia|cpf|cnpj|cpf\/cnpj|cnpj\/cpf|institui[cç][aã]o|banco|ag[eê]ncia|conta|tipo de conta|chave|chave pix|tipo|dados de quem [a-z ]+|dados do [a-z ]+)\s*:?\s*$/i.test(l.trim());
+  const junk = l => /^[\d.\-\/*\s]+$/.test(l) || /^(cpf|cnpj)\b/i.test(l) || l.length > 60;
   for (let i = 0; i < lines.length && !who; i++) {
     const m = lines[i].match(labels); if (!m) continue;
     const same = lines[i].replace(labels, "").replace(/^\s*[:\-]\s*/, "").trim();
-    if (same && !/^(nome|cpf|cnpj|institui)/i.test(same)) { who = same; break; }
-    for (let k = i + 1; k <= i + 4 && k < lines.length; k++) { const n = lines[k].match(/^(?:nome|raz[aã]o social|nome fantasia)\s*:?\s*(.+)$/i); if (n) { who = n[1]; break; } if (k === i + 1 && !/[:*]/.test(lines[k]) && !/\d{3}\./.test(lines[k]) && lines[k].length <= 60) { who = lines[k]; break; } }
+    if (same && !isLab(same) && !junk(same) && !/^(nome|cpf|cnpj|institui)/i.test(same)) { who = same; break; }
+    for (let k = i + 1; k <= i + 6 && k < lines.length; k++) {
+      const L = lines[k], n = L.match(/^(?:nome|raz[aã]o social|nome fantasia)\s*:\s*(.+)$/i);
+      if (n) { who = n[1]; break; }
+      if (isLab(L) || junk(L) || /:\s*$/.test(L)) continue;
+      if (/^(origem|destino|data|valor|situa|id |c[oó]digo|autentica)/i.test(L)) break;
+      who = L; break;
+    }
   }
   who = who.replace(/\d{2,3}\.?\d{3}\.?\d{3}[\/-]?\d{0,4}-?\d{0,2}/g, "").replace(/[*•]+/g, "").replace(/\s+/g, " ").trim().slice(0, 50);
   const venc = low.match(/vencimento\s*[:\-]?\s*(\d{2})[\/.-](\d{2})[\/.-](\d{4})/), pago = /pago|pagamento realizado|pagamento efetuado|transferencia realizada|comprovante de/.test(low);
