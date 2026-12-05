@@ -1199,6 +1199,7 @@ function viewLanc(c) {
   const planned = store.tx.filter(t => t.planned && (t.date.startsWith(ym) || (ym === cur && t.date < now))).sort((a, b) => a.date.localeCompare(b.date));
   const list = [...c.tx].sort((a, b) => b.date.localeCompare(a.date)).map(itemRow).join("");
   return `${flash ? `<div class="info">${esc(flash)}</div>` : ""}
+    <section class="card"><h2>Lançar por documento</h2><div class="muted">Escolha um comprovante, boleto, nota ou fatura (PDF ou foto). O app lê valor, data, favorecido e forma de pagamento e abre o lançamento já preenchido para você conferir.</div><button class="save" data-x="doc">Escolher documento</button></section>
     ${invCard()}
     ${planned.length ? `<section class="card"><h2>Previstos (ainda não pagos)</h2><div class="list">${planned.map(itemRow).join("")}</div><div class="muted">Ao dar baixa, o lançamento passa a contar no saldo e na conta escolhida.</div></section>` : ""}
     <section class="card"><h2>Lançamentos</h2><div class="list">${list || `<div class="empty">Nada lançado neste mês. Use os botões abaixo.</div>`}</div></section>`;
@@ -1329,7 +1330,8 @@ function openSheet(type, pre = {}, editId = null) {
   <div class="scrim" id="scrim"><form class="sheet" id="form" novalidate>
     <h2>${ed ? (isOut ? "Editar despesa" : "Editar receita") : (isOut ? "Nova despesa" : "Nova receita")}</h2>
     ${!ed && SR ? `<div class="mic"><button type="button" class="ghost" id="mic">Falar o lançamento</button></div><div class="muted" id="micmsg">Ex.: "gastei 45 reais no mercado". O reconhecimento de voz do navegador pode enviar o áudio ao serviço do fabricante.</div>` : ""}
-    ${!ed && isOut && aiReady() ? `<div class="mic"><button type="button" class="ghost" id="photoBtn">Foto da nota fiscal</button><input type="file" id="photo" accept="image/*" capture="environment" hidden></div><div class="muted" id="photomsg"></div>` : ""}
+    ${!ed ? `<div class="mic"><button type="button" class="ghost" id="docBtn">Ler documento (PDF ou foto)</button></div>` : ""}
+    ${pre.note ? `<div class="info">${esc(pre.note)}</div>` : ""}
     <label>Valor (R$)<input class="amount" id="f-val" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${esc(pre.val || "")}"></label>
     <div class="muted" id="parinfo" style="display:none"></div>
     <label>Descrição<input id="f-desc" placeholder="${isOut ? "Ex.: Mercado, Aluguel" : "Ex.: Salário, Venda"}" autocomplete="off" value="${esc(pre.desc || "")}"></label>
@@ -1405,21 +1407,7 @@ function openSheet(type, pre = {}, editId = null) {
       rec.start();
     } catch (_) { $("micmsg").textContent = "Este navegador não conseguiu iniciar o microfone."; }
   };
-  if (!ed && isOut && aiReady()) {
-    $("photoBtn").onclick = () => $("photo").click();
-    $("photo").onchange = async ev => {
-      const f = ev.target.files[0]; if (!f) return; let data;
-      try { data = await resizeImage(f); } catch (_) { $("photomsg").textContent = "Não consegui abrir essa imagem."; return; }
-      $("photomsg").innerHTML = `A foto será enviada ao seu servidor e ao Claude para ler o total e a data. Ela pode ter CPF e outros dados; não é guardada no app. <button type="button" class="link" id="sendPhoto">Enviar foto</button>`;
-      $("sendPhoto").onclick = async () => {
-        $("photomsg").textContent = "Lendo a nota…";
-        try { const j = await callAI({ mode: "nota", image: { media_type: "image/jpeg", data } }); const n = j.nota || {};
-          openSheet("out", { val: n.total_centavos ? (n.total_centavos / 100).toFixed(2).replace(".", ",") : "", desc: n.estabelecimento || "", cat: catsOut().includes(n.categoria) ? n.categoria : (classify(n.estabelecimento) || "Outros"), date: n.data, repeat });
-          const m = $("photomsg"); if (m) m.textContent = "Confira os dados lidos antes de salvar." + (n.confianca === "baixa" ? " A leitura teve baixa confiança." : "");
-        } catch (err) { $("photomsg").textContent = err.message; }
-      };
-    };
-  }
+  if ($("docBtn")) $("docBtn").onclick = () => docPick();
   $("cancel").onclick = () => { $("modal").innerHTML = ""; };
   $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
   $("form").addEventListener("submit", e => {
@@ -1513,6 +1501,102 @@ function openBaixa(id) {
     <div class="err" id="err"></div><button class="save" type="submit">Confirmar baixa</button><button class="ghost" type="button" id="cancel">Cancelar</button></form></div>`;
   $("cancel").onclick = () => { $("modal").innerHTML = ""; };
   $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
+}
+
+/* ---------- lançar por documento ---------- */
+const DOC_B64_MAX = 3300000;
+const readB64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.onerror = () => no(new Error("leitura")); r.readAsDataURL(f); });
+function docPick() {
+  const inp = document.createElement("input"); inp.type = "file"; inp.accept = "application/pdf,image/*,text/plain,.pdf,.txt"; inp.style.display = "none";
+  inp.onchange = () => { const f = inp.files[0]; inp.remove(); if (f) docStart(f); };
+  document.body.appendChild(inp); inp.click();
+}
+const docKind = f => (/pdf/i.test(f.type) || /\.pdf$/i.test(f.name)) ? "pdf" : /^image\//.test(f.type) ? "image" : (/text\/plain/.test(f.type) || /\.txt$/i.test(f.name)) ? "text" : "";
+function docModal(html) { $("modal").innerHTML = `<div class="scrim" id="scrim"><div class="sheet"><h2>Ler documento</h2>${html}</div></div>`; }
+function docStart(f) {
+  const kind = docKind(f), kb = Math.max(1, Math.round(f.size / 1024));
+  if (!kind) { docModal(`<div class="err">Esse tipo de arquivo não é aceito. Use PDF, foto (JPG, PNG) ou texto.</div><button class="ghost" id="docCancel">Fechar</button>`); $("docCancel").onclick = () => { $("modal").innerHTML = ""; }; return; }
+  docModal(`<div class="muted">${esc(f.name)} · ${kb} KB</div>
+    ${aiReady() ? `<div class="muted">Para ler com o Claude, o documento é enviado ao seu servidor e ao Claude. Ele pode ter CPF, endereço e outros dados pessoais. Não fica guardado no app.</div><button class="save" id="docAI">Ler com o Claude</button>` : `<div class="muted">${kind === "image" ? "Fotos e PDFs escaneados só podem ser lidos com o Claude. Conecte o assistente em Ajustes (passo a passo em SERVIDOR.md)." : "Para ler também fotos e PDFs escaneados com o Claude, conecte o assistente em Ajustes."}</div>`}
+    ${kind !== "image" ? `<button class="ghost" id="docLocal">Ler só neste aparelho</button><div class="muted">Funciona com PDF que tem texto selecionável. Nada sai do aparelho. A leitura é mais simples, então confira os dados.</div>` : ""}
+    <div class="err" id="docErr"></div><button class="ghost" id="docCancel">Cancelar</button>`);
+  $("docCancel").onclick = () => { $("modal").innerHTML = ""; };
+  const busy = t => { $("docErr").className = "muted"; $("docErr").textContent = t; ["docAI", "docLocal"].forEach(id => { const b = $(id); if (b) b.disabled = true; }); };
+  const fail = m => { const e = $("docErr"); if (!e) return; e.className = "err"; e.textContent = m; ["docAI", "docLocal"].forEach(id => { const b = $(id); if (b) b.disabled = false; }); };
+  if ($("docAI")) $("docAI").onclick = async () => { busy("Lendo o documento com o Claude…"); try { docFinish(await docViaAI(f, kind), "Lido com o Claude. Confira os dados antes de salvar."); } catch (e) { fail(e.message || "Não consegui ler o documento."); } };
+  if ($("docLocal")) $("docLocal").onclick = async () => { busy("Lendo o documento neste aparelho…"); try { const t = kind === "pdf" ? await pdfText(f) : await f.text(); if (t.replace(/\s/g, "").length < 20) throw new Error("Esse PDF não tem texto para ler (parece uma imagem escaneada). Use “Ler com o Claude” ou lance à mão."); docFinish(parseDocText(t), "Lido neste aparelho. A leitura é simples: confira valor, data e favorecido antes de salvar."); } catch (e) { fail(e.message || "Não consegui ler o documento."); } };
+}
+async function docViaAI(f, kind) {
+  let doc;
+  if (kind === "image") doc = { media_type: "image/jpeg", data: await resizeImage(f) };
+  else if (kind === "pdf") { const d = await readB64(f); if (d.length > DOC_B64_MAX) throw new Error("O PDF é grande demais para enviar (máximo de cerca de 2,4 MB). Use “Ler só neste aparelho” ou envie uma foto."); doc = { media_type: "application/pdf", data: d }; }
+  else { const t = (await f.text()).slice(0, 6000); doc = { media_type: "text/plain", text: t }; }
+  try { const j = await callAI({ mode: "documento", doc }); return fromAI(j.documento || {}); }
+  catch (e) {
+    if (kind === "image" && /inv[aá]lid/i.test(e.message)) { const j = await callAI({ mode: "nota", image: doc }); const n = j.nota || {}; return fromAI({ tipo: "despesa", total_centavos: n.total_centavos, data: n.data, estabelecimento: n.estabelecimento, categoria: n.categoria, confianca: n.confianca }); }
+    throw e;
+  }
+}
+const DATE_OK = d => /^\d{4}-\d{2}-\d{2}$/.test(d || "") && Number(d.slice(0, 4)) >= 2000 && Number(d.slice(0, 4)) <= 2100;
+function fromAI(j) {
+  const type = j.tipo === "receita" ? "in" : "out", desc = String(j.descricao || j.estabelecimento || "").replace(/\s+/g, " ").trim().slice(0, 60);
+  const cents = Number.isInteger(j.total_centavos) && j.total_centavos > 0 && j.total_centavos < 1e10 ? j.total_centavos : 0;
+  const cats = type === "in" ? catsIn() : catsOut(), cat = cats.includes(j.categoria) ? j.categoria : (type === "out" ? (classify(desc) || "Outros") : incomeCat(desc));
+  const pay = { pix: "Pix", debito: "Débito", credito: "Crédito", boleto: "Boleto", dinheiro: "Dinheiro", transferencia: "Transferência" }[j.forma] || "";
+  const planned = type === "out" && j.situacao === "a_pagar" && DATE_OK(j.vencimento);
+  const date = planned ? j.vencimento : (DATE_OK(j.data) ? j.data : today());
+  const par = Number.isInteger(j.parcelas) && j.parcelas > 1 ? Math.min(24, j.parcelas) : 1;
+  return { type, cents, date, desc, cat, pay, par, planned, conf: j.confianca || "" };
+}
+async function pdfText(f) {
+  const pdfjs = await import("./vendor/pdfjs/pdf.min.mjs"); pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdfjs/pdf.worker.min.mjs", location.href).href;
+  let doc; try { doc = await pdfjs.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise; } catch (_) { throw new Error("Não consegui abrir esse PDF. Ele pode estar protegido por senha."); }
+  let out = "";
+  for (let i = 1; i <= Math.min(doc.numPages, 4); i++) {
+    const tc = await (await doc.getPage(i)).getTextContent(); let y = null;
+    for (const it of tc.items) { if (typeof it.str !== "string") continue; const yy = Math.round(it.transform[5]); if (y !== null) out += Math.abs(yy - y) > 2 ? "\n" : " "; out += it.str; y = yy; if (it.hasEOL) { out += "\n"; y = null; } }
+    out += "\n";
+  }
+  return out;
+}
+function parseDocText(raw) {
+  const text = raw.replace(/ /g, " ").replace(/[ \t]+/g, " "), lines = text.split(/\n+/).map(x => x.trim()).filter(Boolean), low = normTxt(text), NUM = "(\\d{1,3}(?:\\.\\d{3})*,\\d{2})";
+  // valor
+  let cents = 0, conf = "baixa";
+  const lab = low.match(new RegExp("(?:valor(?: total| pago| do pagamento| da transacao| da transferencia| cobrado| do documento| da fatura| da compra)?|total(?: a pagar| pago| da fatura| da compra)?)\\s*[:\\-]?\\s*(?:r\\$\\s*)?" + NUM));
+  if (lab) { cents = parseMoney(lab[1]); conf = "media"; }
+  else { const any = low.match(new RegExp("r\\$\\s*" + NUM)); if (any) cents = parseMoney(any[1]); }
+  // data
+  let date = "";
+  const d1 = low.match(/data(?: do pagamento| da transacao| da transferencia| de pagamento| da compra| da operacao| e hora| de emissao)?\s*[:\-]?\s*(\d{2})[\/.-](\d{2})[\/.-](\d{4})/);
+  if (d1) date = `${d1[3]}-${d1[2]}-${d1[1]}`;
+  if (!DATE_OK(date)) { const d2 = low.match(/(\d{1,2})\s*(?:de\s+)?(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-z]*\.?\s*(?:de\s+)?(\d{4})/); if (d2) date = `${d2[3]}-${pad2(MES3.indexOf(d2[2]) + 1)}-${pad2(Number(d2[1]))}`; }
+  if (!DATE_OK(date)) { const d3 = [...low.matchAll(/(\d{2})[\/.-](\d{2})[\/.-](\d{4})/g)].find(m => !/venc/.test(low.slice(Math.max(0, m.index - 20), m.index))); if (d3) date = `${d3[3]}-${d3[2]}-${d3[1]}`; }
+  if (!DATE_OK(date)) date = today();
+  // tipo e favorecido
+  const type = /voce recebeu|pix recebido|comprovante de recebimento|transferencia recebida|deposito recebido|credito recebido/.test(low) ? "in" : "out";
+  const labels = type === "in" ? /^(origem|remetente|pagador|quem pagou|de)\b/i : /^(destino|favorecido|benefici[aá]rio|recebedor|destinat[aá]rio|estabelecimento|para|loja|cedente)\b/i;
+  let who = "";
+  for (let i = 0; i < lines.length && !who; i++) {
+    const m = lines[i].match(labels); if (!m) continue;
+    const same = lines[i].replace(labels, "").replace(/^\s*[:\-]\s*/, "").trim();
+    if (same && !/^(nome|cpf|cnpj|institui)/i.test(same)) { who = same; break; }
+    for (let k = i + 1; k <= i + 4 && k < lines.length; k++) { const n = lines[k].match(/^(?:nome|raz[aã]o social|nome fantasia)\s*:?\s*(.+)$/i); if (n) { who = n[1]; break; } if (k === i + 1 && !/[:*]/.test(lines[k]) && !/\d{3}\./.test(lines[k]) && lines[k].length <= 60) { who = lines[k]; break; } }
+  }
+  who = who.replace(/\d{2,3}\.?\d{3}\.?\d{3}[\/-]?\d{0,4}-?\d{0,2}/g, "").replace(/[*•]+/g, "").replace(/\s+/g, " ").trim().slice(0, 50);
+  const venc = low.match(/vencimento\s*[:\-]?\s*(\d{2})[\/.-](\d{2})[\/.-](\d{4})/), pago = /pago|pagamento realizado|pagamento efetuado|transferencia realizada|comprovante de/.test(low);
+  const planned = type === "out" && !pago && !!venc && DATE_OK(`${venc[3]}-${venc[2]}-${venc[1]}`);
+  if (planned) date = `${venc[3]}-${venc[2]}-${venc[1]}`;
+  const pay = /\bpix\b/.test(low) ? "Pix" : /boleto|codigo de barras|linha digitavel/.test(low) ? "Boleto" : /cartao de credito|credito/.test(low) ? "Crédito" : /debito/.test(low) ? "Débito" : "";
+  const pm = low.match(/(\d{1,2})\s*x\b|parcelad[oa] em (\d{1,2})/); const par = pay === "Crédito" && pm ? Math.min(24, Number(pm[1] || pm[2]) || 1) : 1;
+  const desc = who ? who.split(" ").map(w => w.length > 2 ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : w.toLowerCase()).join(" ") : "";
+  const cat = type === "out" ? (classify(desc + " " + low.slice(0, 400)) || "Outros") : incomeCat(desc);
+  return { type, cents, date, desc, cat, pay, par, planned, conf };
+}
+function docFinish(d, msg) {
+  const miss = []; if (!d.cents) miss.push("o valor"); if (!d.desc) miss.push("o favorecido");
+  const note = msg + (miss.length ? ` Não achei ${miss.join(" e ")}: preencha à mão.` : "") + (d.planned ? " O documento parece ainda não pago, então ficou como previsão na data de vencimento." : "") + (d.pay ? ` Forma de pagamento: ${d.pay}.` : "");
+  openSheet(d.type, { val: d.cents ? (d.cents / 100).toFixed(2).replace(".", ",") : "", desc: d.desc, cat: d.cat, date: d.date, credit: d.type === "out" && d.pay === "Crédito", par: d.par, planned: d.planned, note });
 }
 
 /* ----- cartões: resumo, faturas, cadastros ----- */
@@ -1969,6 +2053,7 @@ function xClick(t) {
   const [k, a, b] = x.split(":");
   if (k === "hide") { HIDE = !HIDE; try { localStorage.setItem("lf.hide", HIDE ? "1" : "0"); } catch (_) {} render(); return true; }
   if (k === "vmic") { vqStart(); return true; }
+  if (k === "doc") { docPick(); return true; }
   if (k === "vcancel") { clearInterval(vqT); vq = null; vqRender(); return true; }
   if (k === "vok") { vqCommit(); return true; }
   if (k === "vundo") { vqUndoDo(); return true; }

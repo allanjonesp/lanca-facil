@@ -24,11 +24,11 @@ O app pede a análise ao servidor, e o servidor fala com o Claude. A chave nunca
 
 ## 3. No app
 Ajustes > Assistente Claude: coloque o endereço do site do Netlify e o código de acesso (`ACCESS_CODE`). Toque em Salvar conexão.
-Na aba Dicas aparece "Analisar meu mês com o Claude", e na tela de nova despesa aparece "Foto da nota fiscal".
+Na aba Dicas aparece "Analisar meu mês com o Claude", e, na aba Lançar e na tela de novo lançamento, "Ler documento" (PDF ou foto de comprovante, boleto, nota ou fatura).
 
 ## O que sai do aparelho
 - Análise: só o resumo mostrado na tela antes do envio (totais por categoria e por mês, sem descrição dos lançamentos).
-- Foto da nota: a imagem reduzida, só depois de você tocar em "Enviar foto". Ela não é guardada no app.
+- Documento: o PDF, a foto reduzida ou o texto, só depois de você tocar em "Ler com o Claude". Ele não é guardado no app. Sem o servidor, "Ler só neste aparelho" lê PDFs com texto sem enviar nada para fora.
 
 ## Proteções do servidor
 - Só aceita pedidos de quem tem o código de acesso e vem do endereço permitido.
