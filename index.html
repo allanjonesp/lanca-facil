@@ -187,7 +187,10 @@ input[type=file] { padding: 10px; font-size: 14px; }
 .tbtns { display: flex; gap: 8px; }
 .inst { position: fixed; left: 12px; right: 12px; top: calc(10px + env(safe-area-inset-top, 0px)); z-index: 80; max-width: 520px; margin: 0 auto; background: var(--surface-solid); border: 1px solid var(--accent); border-radius: 16px; padding: 12px 14px; display: grid; gap: 8px; box-shadow: 0 10px 40px #0007; font-size: 14px; }
 .inst .acts { justify-content: flex-end; }
-.vcard { position: fixed; left: 12px; right: 12px; bottom: 92px; z-index: 60; max-width: 520px; margin: 0 auto; background: var(--surface-solid); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; display: grid; gap: 8px; box-shadow: 0 10px 40px #0007; font-size: 14px; }
+.vrow { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
+.vrow > span:first-child { color: var(--muted); flex: none; }
+.vrow > span:last-child, .vrow > select { text-align: right; min-width: 0; }
+.vcard { max-height: 72vh; overflow: auto; position: fixed; left: 12px; right: 12px; bottom: 92px; z-index: 60; max-width: 520px; margin: 0 auto; background: var(--surface-solid); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; display: grid; gap: 8px; box-shadow: 0 10px 40px #0007; font-size: 14px; }
 .mic { display: flex; gap: 8px; align-items: center; }
 .mic .ghost { flex: 1; }
 .toggle { border: 1px solid var(--line); background: var(--bg); border-radius: 12px; padding: 10px; font-weight: 600; text-align: left; }
@@ -258,7 +261,7 @@ async function seal() {
 }
 const save = () => { if (CLOUD) cloudSave(); else seal(); };
 
-const MAP = [[/alug|condom|luz|energia|água|agua|internet|iptu/, "Moradia"], [/mercado|super|padaria|ifood|restaur|lanche|açougue|acougue|feira/, "Alimentação"], [/uber|99|combust|gasolina|posto|ônibus|onibus|estacion|pedágio|pedagio/, "Transporte"], [/farm|médic|medic|plano de saúde|consulta|dentista|hospital/, "Saúde"], [/escola|curso|faculdade|livro|mensalidade/, "Educação"], [/cinema|bar |viagem|show|teatro|ingresso/, "Lazer"], [/netflix|spotify|stream|assinatura|prime|disney|youtube|hbo/, "Assinaturas"], [/parcela|cartão|cartao|empréstimo|emprestimo|financ|juros/, "Dívidas e parcelas"], [/roupa|loja|shopping|amazon|magazine/, "Compras"]];
+const MAP = [[/alug|condom|luz|energia|água|agua|internet|iptu/, "Moradia"], [/mercado|super|padaria|ifood|restaur|lanche|açougue|acougue|feira|pizza|hamb[uú]rg|sorvete|a[cç]a[ií]|churrasc|sushi|marmit|almo[cç]o|jantar|caf[eé]|lanchonete|pastel|salgad|bolo|doce|bebida|cerveja|bar\b|delivery/, "Alimentação"], [/uber|99|combust|gasolina|posto|ônibus|onibus|estacion|pedágio|pedagio/, "Transporte"], [/farm|médic|medic|plano de saúde|consulta|dentista|hospital/, "Saúde"], [/escola|curso|faculdade|livro|mensalidade/, "Educação"], [/cinema|bar |viagem|show|teatro|ingresso/, "Lazer"], [/netflix|spotify|stream|assinatura|prime|disney|youtube|hbo/, "Assinaturas"], [/parcela|cartão|cartao|empréstimo|emprestimo|financ|juros/, "Dívidas e parcelas"], [/roupa|loja|shopping|amazon|magazine/, "Compras"]];
 const classify = s => { s = (s || "").toLowerCase(); const h = MAP.find(m => m[0].test(s)); return h ? h[1] : null; };
 const incomeCat = s => /sal[aá]rio/i.test(s) ? "Salário" : /venda|vendi/i.test(s) ? "Vendas" : "Outros";
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -1312,11 +1315,11 @@ function render() {
 function openSheet(type, pre = {}, editId = null) {
   const isOut = type === "out", ed = editId ? store.tx.find(x => x.id === editId) : null;
   if (editId && !ed) return;
-  let fixed = !!pre.fixed || (!!pre.repeat && isOut), repeat = !!pre.repeat && !ed, planned = !!pre.planned && !pre.card, useCard = isOut && !!pre.card && !!cardById(pre.card);
+  let fixed = !!pre.fixed || (!!pre.repeat && isOut), repeat = !!pre.repeat && !ed, planned = !!pre.planned && !pre.card && !pre.credit, useCard = isOut && ((!!pre.card && !!cardById(pre.card)) || !!pre.credit);
   let recAll = false, sibAll = false, sched = true, dueTouched = false, schedTouched = false, accTouched = !!pre.acc;
   const recT = ed && ed.recId ? store.recurring.find(r => r.id === ed.recId) : null;
   const sibs = ed && ed.parc ? store.tx.filter(x => x.id !== ed.id && x.parc && x.parc.grp === ed.parc.grp) : [];
-  const cardSel = useCard ? pre.card : (cardById(store.lastCard) ? store.lastCard : (store.cards[0] || {}).id || "__new");
+  const cardSel = useCard && cardById(pre.card) ? pre.card : (cardById(store.lastCard) ? store.lastCard : (store.cards[0] || {}).id || "__new");
   const cardOpts = sel => store.cards.map(c => `<option value="${c.id}"${c.id === sel ? " selected" : ""}>${esc(c.name)}</option>`).join("") + `<option value="__new"${sel === "__new" ? " selected" : ""}>＋ Cadastrar novo cartão…</option>`;
   const accSel = accValid(pre.acc || store.lastAcc || store.accounts[0].id);
   const parOpts = Array.from({ length: 24 }, (_, i) => `<option value="${i + 1}">${i === 0 ? "À vista (1x)" : (i + 1) + "x"}</option>`).join("");
@@ -1391,12 +1394,13 @@ function openSheet(type, pre = {}, editId = null) {
   if ($("b-rep")) $("b-rep").onclick = () => { repeat = !repeat; pr("b-rep", repeat); if (isOut && repeat) $("b-fix").click(); };
   if ($("b-recall")) $("b-recall").onclick = () => { recAll = !recAll; pr("b-recall", recAll); };
   if ($("b-sibs")) $("b-sibs").onclick = () => { sibAll = !sibAll; pr("b-sibs", sibAll); };
+  if (isOut && pre.par > 1 && !ed) $("f-par").value = String(pre.par);
   refresh();
   if (SR && $("mic")) $("mic").onclick = () => {
     try {
       const rec = new SR(); rec.lang = "pt-BR"; rec.interimResults = false; rec.maxAlternatives = 1;
       $("micmsg").textContent = "Ouvindo… fale agora."; 
-      rec.onresult = ev => { const tr = ev.results[0][0].transcript, p = parseVoice(tr); openSheet(p.type, { ...p, ...voiceExtra(tr), repeat }); };
+      rec.onresult = ev => { const tr = ev.results[0][0].transcript, p = voiceAll(tr); openSheet(p.type, { ...p, credit: p.pay === "Crédito", repeat }); };
       rec.onerror = () => { $("micmsg").textContent = "Não consegui ouvir. Confira a permissão do microfone e tente de novo."; };
       rec.start();
     } catch (_) { $("micmsg").textContent = "Este navegador não conseguiu iniciar o microfone."; }
@@ -1800,15 +1804,63 @@ function alertCenter() {
 /* ----- voz com cartão de confirmação ----- */
 let vq = null, vqT = 0, vqUndo = null, vqUndoT = 0;
 const WD = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+const normTxt = x => x.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const wordsOf = x => normTxt(x).replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
+function matchCard(txt) {
+  const sp = " " + wordsOf(txt).join(" ") + " "; let best = null;
+  for (const c of store.cards) {
+    const toks = wordsOf(c.name).filter(w => w.length >= 2); if (!toks.length) continue;
+    const hit = toks.filter(w => sp.includes(" " + w + " ")).length; if (!hit) continue;
+    const score = hit / toks.length + (sp.includes(" " + toks.join(" ") + " ") ? 1 : 0) + hit / 100;
+    if (!best || score > best.score) best = { c, toks, score, tie: false }; else if (score === best.score) best.tie = true;
+  }
+  return best;
+}
+function extractPar(txt) {
+  const W = { dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12 };
+  const re = /(?:parcelad[oa]\s+)?(?:em\s+)?\b(\d{1,2}|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)\s*(?:x\b|vezes|parcelas)|parcelad[oa]\s+em\s+(\d{1,2})\b/i;
+  const m = txt.match(re); if (!m) return { n: 1, rest: txt };
+  const raw = normTxt(m[1] || m[2] || ""), n = W[raw] || Number(raw) || 1;
+  return { n: n >= 2 && n <= 24 ? n : 1, rest: txt.replace(m[0], " ") };
+}
 function voiceExtra(txt) {
   const s = txt.toLowerCase(), td = today(); let date = td;
   if (/anteontem/.test(s)) date = addDaysIso(td, -2); else if (/ontem/.test(s)) date = addDaysIso(td, -1);
   else { const i = WD.findIndex(w => new RegExp("\\b" + w + "(-feira)?\\b").test(s)); if (i >= 0) { const cur = nowD().getDay(); let back = (cur - i + 7) % 7; if (back === 0) back = 7; date = addDaysIso(td, -back); } }
-  const pay = /\bpix\b/.test(s) ? "Pix" : /d[eé]bito/.test(s) ? "Débito" : /cr[eé]dito|cart[aã]o/.test(s) ? "Crédito" : /dinheiro|esp[eé]cie/.test(s) ? "Dinheiro" : "";
-  if (pay === "Crédito" && store.cards.length) { const c = cardById(store.lastCard) || store.cards[0], ac = store.accounts.find(a => a.id === accValid(c.acc)); return { date, pay, card: c.id, cardName: c.name, acc: ac.id, accName: ac.name }; }
+  let pay = /\bpix\b/.test(s) ? "Pix" : /d[eé]bito/.test(s) ? "Débito" : /cr[eé]dito|cart[aã]o/.test(s) ? "Crédito" : /dinheiro|esp[eé]cie/.test(s) ? "Dinheiro" : "";
+  const cm = store.cards.length ? matchCard(txt) : null, named = cm && !cm.tie ? cm : null;
+  if (named && !pay) pay = "Crédito";
+  if (pay === "Crédito" && store.cards.length) {
+    const c = named ? named.c : (store.cards.length === 1 ? store.cards[0] : null);
+    if (c) { const ac = store.accounts.find(a => a.id === accValid(c.acc)); return { date, pay, card: c.id, cardName: c.name, acc: ac.id, accName: ac.name, strip: named ? named.toks : [] }; }
+    const ac = store.accounts.find(a => a.id === accValid(store.lastAcc)); return { date, pay, credit: true, needCard: true, acc: ac.id, accName: ac.name, strip: [] };
+  }
   const want = pay === "Crédito" ? a => isCard(a) : pay === "Dinheiro" ? a => /Carteira/.test(a.type) : pay ? a => a.type === "Conta corrente" : null;
   const acc = (want && store.accounts.find(want)) || store.accounts.find(a => a.id === store.lastAcc) || store.accounts[0];
-  return { date, pay, acc: acc.id, accName: acc.name };
+  return { date, pay, acc: acc.id, accName: acc.name, strip: [] };
+}
+function voiceAll(txt) {
+  const pr = extractPar(txt), t2 = pr.rest, v = parseVoice(t2), x = voiceExtra(t2);
+  let desc = v.desc;
+  if (x.strip && x.strip.length) desc = desc.split(/\s+/).filter(w => !x.strip.includes(wordsOf(w).join(""))).join(" ");
+  desc = desc ? desc.charAt(0).toUpperCase() + desc.slice(1) : "";
+  const cat = v.type === "out" ? (classify(desc) || "Outros") : incomeCat(desc);
+  const { strip, ...rest } = x;
+  return { type: v.type, val: v.val, desc, cat, ...rest, par: x.pay === "Crédito" ? pr.n : 1 };
+}
+/* cria o lançamento (e as parcelas) de uma compra, igual à tela de lançamento */
+function addPurchase(p) {
+  const card = p.card ? cardById(p.card) : null, par = card ? Math.max(1, p.par || 1) : 1, ts = Date.now(), ids = [];
+  const each = Math.floor(p.cents / par), extra = p.cents - each * par, grp = par > 1 ? uid() : "", d0 = p.desc || p.cat;
+  for (let k = 0; k < par; k++) {
+    const dt = addMonths(p.date, k), nt = { id: uid(), date: dt, type: p.type, cat: p.cat, desc: p.desc, cents: each + (k === 0 ? extra : 0), fixed: false, acc: p.acc, planned: false, upd: ts };
+    if (par > 1) { nt.desc = `${d0} (${k + 1}/${par})`; nt.parc = { n: par, k: k + 1, grp }; }
+    if (card) { nt.card = card.id; nt.inv = invOf(card, dt); if (!billRec(card.id, nt.inv)) ensureBill(card.id, nt.inv, { acc: p.acc, sched: true }); }
+    store.tx.push(nt); ids.push(nt.id);
+  }
+  if (card) store.lastCard = card.id;
+  store.lastAcc = p.acc;
+  return ids;
 }
 function vqRender() {
   const el = $("vcard"); if (!el) return;
@@ -1817,8 +1869,20 @@ function vqRender() {
   if (vq.listening) { el.innerHTML = `<div class="vcard"><div>Ouvindo… fale agora. Ex.: "gastei 45 reais no mercado no Pix".</div><div class="acts"><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`; return; }
   const p = vq.p;
   if (!p.cents) { el.innerHTML = `<div class="vcard"><div>Não entendi o valor. <b>Qual foi o valor?</b></div><form id="vVal" class="inline" novalidate><input id="v-val" inputmode="decimal" placeholder="0,00" autocomplete="off"><button class="save" type="submit">OK</button></form><div class="acts"><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`; setTimeout(() => $("v-val") && $("v-val").focus(), 50); return; }
-  el.innerHTML = `<div class="vcard" style="border-color:${p.type === "in" ? "var(--in)" : "var(--out)"}"><div><b>${p.type === "in" ? "Receita" : "Despesa"} de ${brl(p.cents)}</b><br>${esc(p.desc || "Sem descrição")} · ${esc(p.cat)} · ${p.date === today() ? "hoje" : fmtDate(p.date)}${p.pay ? " · " + esc(p.pay) : ""}${p.card ? " · cartão " + esc(p.cardName) : ""} · ${esc(p.accName)}</div>
-    <div class="muted">Salvando em <b id="vcount">${vq.left}</b> segundos…</div><div class="acts"><button class="ghost" data-x="vedit">Editar</button><button class="ghost" data-x="vcancel">Desfazer</button></div></div>`;
+  const c = p.card && cardById(p.card), row = (k, v) => `<div class="vrow"><span>${k}</span><span>${v}</span></div>`;
+  const when = p.date === today() ? "hoje" : p.date === addDaysIso(today(), -1) ? "ontem" : "";
+  let inv = "";
+  if (c) {
+    const iv = invOf(c, p.date), rec = billRec(c.id, iv), closed = Number(p.date.slice(8)) > c.close;
+    inv = row("Fatura", `${invLabel(iv)} · fecha ${fmtDate(invClose(c, iv))} · vence ${fmtDate(rec && rec.due ? rec.due : invDue(c, iv))}`)
+      + (closed ? `<div class="muted">A fatura de ${invLabel(shift(iv, -1))} já tinha fechado no dia ${c.close}, por isso a compra entra na de ${invLabel(iv)}.</div>` : "")
+      + (p.par > 1 ? row("Parcelas", `${p.par}x de ${brl(Math.floor(p.cents / p.par))}, uma em cada fatura`) : "");
+  }
+  const cardRow = p.pay === "Crédito" && store.cards.length ? (store.cards.length > 1 || p.needCard
+    ? `<div class="vrow"><span>Cartão</span><select id="v-card" aria-label="Cartão">${p.needCard ? `<option value="">Escolha o cartão</option>` : ""}${store.cards.map(k => `<option value="${k.id}"${k.id === p.card ? " selected" : ""}>${esc(k.name)}</option>`).join("")}</select></div>` : row("Cartão", esc(p.cardName))) : "";
+  el.innerHTML = `<div class="vcard" style="border-color:${p.type === "in" ? "var(--in)" : "var(--out)"}"><div><b>Confira antes de lançar</b></div>
+    ${row("Tipo", p.type === "in" ? "Receita" : "Despesa")}${row("Valor", `<b>${brl(p.cents)}</b>`)}${row("Descrição", esc(p.desc || "Sem descrição"))}${row("Categoria", esc(p.cat))}${row("Data", `${when ? when + ", " : ""}${fmtDate(p.date)}`)}${row("Forma", esc(p.pay || "Não informada"))}${cardRow}${inv}${row(c ? "Conta (classificação e pagamento da fatura)" : p.type === "in" ? "Entra na conta" : "Sai da conta", esc(p.accName))}
+    <div class="acts"><button class="save" data-x="vok"${p.needCard ? " disabled" : ""} style="padding:10px 16px">${p.needCard ? "Escolha o cartão" : "Confirmar lançamento"}</button><button class="ghost" data-x="vedit">Editar</button><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`;
 }
 function vqStart() {
   clearInterval(vqT); clearTimeout(vqUndoT); vqUndo = null; vq = { listening: true }; vqRender();
@@ -1831,26 +1895,25 @@ function vqStart() {
   } catch (_) { vq = null; vqRender(); }
 }
 function vqGot(txt) {
-  const v = parseVoice(txt), x = voiceExtra(txt);
-  vq = { p: { type: v.type, cents: parseMoney(v.val || ""), desc: v.desc, cat: v.cat, ...x }, left: 3 };
-  vqRender(); if (vq.p.cents) vqTick();
-}
-function vqTick() {
-  clearInterval(vqT);
-  vqT = setInterval(() => { if (!vq || !vq.p) return clearInterval(vqT); vq.left--; if (vq.left <= 0) { clearInterval(vqT); vqCommit(); } else { const c = $("vcount"); if (c) c.textContent = vq.left; } }, 1000);
+  const a = voiceAll(txt);
+  vq = { p: { type: a.type, cents: parseMoney(a.val || ""), desc: a.desc, cat: a.cat, date: a.date, pay: a.pay, card: a.card, cardName: a.cardName, needCard: !!a.needCard, par: a.par, acc: a.acc, accName: a.accName } };
+  vqRender();
 }
 function vqCommit() {
-  const p = vq.p; vq = null; if (store.example) clearExample();
-  const nt = { id: uid(), date: p.date, type: p.type, cat: p.cat, desc: p.desc, cents: p.cents, fixed: false, acc: p.acc, planned: false, upd: Date.now() }; const vc = p.card && cardById(p.card);
-  if (vc) { nt.card = vc.id; nt.inv = invOf(vc, nt.date); if (!billRec(vc.id, nt.inv)) ensureBill(vc.id, nt.inv, { acc: p.acc, sched: true }); store.lastCard = vc.id; }
-  store.tx.push(nt); store.lastAcc = p.acc; const tr = p.type === "out" && !vc ? roundupFor(nt) : ""; save();
-  vqUndo = { id: nt.id, msg: `Salvo: ${p.type === "in" ? "receita" : "despesa"} de ${brl(p.cents)}.${tr}` }; clearTimeout(vqUndoT); vqUndoT = setTimeout(() => { vqUndo = null; vqRender(); }, 7000);
+  const p = vq.p; if (!p || !p.cents || p.needCard) return; vq = null; if (store.example) clearExample();
+  const ids = addPurchase(p), c = p.card && cardById(p.card), tr = p.type === "out" && !c ? roundupFor(store.tx.find(t => t.id === ids[0])) : ""; save();
+  vqUndo = { ids, msg: `Lançado: ${p.type === "in" ? "receita" : "despesa"} de ${brl(p.cents)}${c ? ` no cartão ${c.name}, fatura de ${invLabel(store.tx.find(t => t.id === ids[0]).inv)}` : ""}.${tr}` }; clearTimeout(vqUndoT); vqUndoT = setTimeout(() => { vqUndo = null; vqRender(); }, 9000);
   render(); vqRender();
 }
 function vqUndoDo() {
-  if (!vqUndo) return; const id = vqUndo.id; vqUndo = null; clearTimeout(vqUndoT);
-  (store.del = store.del || []).push(id); store.cxmov.filter(m => m.tx === id).forEach(m => store.del.push(m.id)); store.cxmov = store.cxmov.filter(m => m.tx !== id); store.tx = store.tx.filter(t => t.id !== id); save(); render(); vqRender();
+  if (!vqUndo) return; const ids = vqUndo.ids || []; vqUndo = null; clearTimeout(vqUndoT);
+  store.del = store.del || []; ids.forEach(id => { store.del.push(id); store.cxmov.filter(m => m.tx === id).forEach(m => store.del.push(m.id)); store.cxmov = store.cxmov.filter(m => m.tx !== id); }); store.tx = store.tx.filter(t => !ids.includes(t.id)); save(); render(); vqRender();
 }
+document.addEventListener("change", e => {
+  const t = e.target; if (!t || t.id !== "v-card" || !vq || !vq.p) return;
+  const c = cardById(t.value); if (!c) { vq.p.card = ""; vq.p.needCard = true; } else { const ac = store.accounts.find(a => a.id === accValid(c.acc)); Object.assign(vq.p, { card: c.id, cardName: c.name, needCard: false, acc: ac.id, accName: ac.name }); }
+  vqRender();
+});
 
 /* ----- digital (WebAuthn), só como atalho do PIN neste aparelho ----- */
 let bioAvail = false;
@@ -1907,8 +1970,9 @@ function xClick(t) {
   if (k === "hide") { HIDE = !HIDE; try { localStorage.setItem("lf.hide", HIDE ? "1" : "0"); } catch (_) {} render(); return true; }
   if (k === "vmic") { vqStart(); return true; }
   if (k === "vcancel") { clearInterval(vqT); vq = null; vqRender(); return true; }
+  if (k === "vok") { vqCommit(); return true; }
   if (k === "vundo") { vqUndoDo(); return true; }
-  if (k === "vedit") { clearInterval(vqT); const p = vq.p; vq = null; vqRender(); openSheet(p.type, { val: (p.cents / 100).toFixed(2).replace(".", ","), desc: p.desc, cat: p.cat, date: p.date, acc: p.acc, card: p.card }); return true; }
+  if (k === "vedit") { clearInterval(vqT); const p = vq.p; vq = null; vqRender(); openSheet(p.type, { val: (p.cents / 100).toFixed(2).replace(".", ","), desc: p.desc, cat: p.cat, date: p.date, acc: p.acc, card: p.card, credit: p.pay === "Crédito", par: p.par }); return true; }
   if (k === "goal") { const g = store.prefs.goals = store.prefs.goals || []; const i = g.indexOf(a); if (i >= 0) g.splice(i, 1); else g.push(a); onbOpen(); return true; }
   if (k === "onb") {
     if (a === "2" || a === "3") onbOpen(Number(a));
@@ -1933,7 +1997,7 @@ function xClick(t) {
   return false;
 }
 async function xSubmit(id) {
-  if (id === "vVal") { const c = parseMoney($("v-val").value); if (c > 0) { vq.p.cents = c; vq.left = 3; vqRender(); vqTick(); } return true; }
+  if (id === "vVal") { const c = parseMoney($("v-val").value); if (c > 0) { vq.p.cents = c; vqRender(); } return true; }
   return false;
 }
 
