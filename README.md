@@ -17,7 +17,8 @@ Abra o endereço do GitHub Pages no celular e escolha "Adicionar à tela inicial
 - Senha de acesso, dados criptografados no aparelho, backup em arquivo.
 - Gráficos, orçamento, recorrentes, importação de CSV, voz, dicas.
 - Conta e nuvem opcionais (Supabase): cópia criptografada, abre em outro aparelho. Veja `NUVEM.md`.
-- Assistente Claude e foto de nota: prontos no código, dependem do servidor (`SERVIDOR.md`).
+- Lançar por documento: PDF com texto é lido no próprio aparelho (pdf.js em `vendor/pdfjs`); fotos e PDFs escaneados usam o servidor (`SERVIDOR.md`). Sempre abre o lançamento preenchido para conferir.
+- Assistente Claude: pronto no código, depende do servidor (`SERVIDOR.md`).
 
 ## Falta para vender
 1. Cobrança do uso do Claude por usuário e limite por plano (login e dados na nuvem já existem, veja `NUVEM.md`).
