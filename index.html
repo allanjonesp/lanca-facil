@@ -296,10 +296,11 @@ function norm() { store.prefs = store.prefs || { goals: [], onboarded: false }; 
   store.caixinhas = store.caixinhas || []; store.cxmov = store.cxmov || []; store.reflex = store.reflex || []; store.roundup = store.roundup || { on: false, step: 100, cx: "" };
   if (!Array.isArray(store.accounts) || !store.accounts.length) store.accounts = [{ id: "main", name: "Conta principal", type: ACC_TYPES[0], opening: 0 }]; }
 const daysIn = (y, m) => new Date(y, m, 0).getDate();
+const monthDiff = (a, b) => { const [ya, ma] = a.split("-").map(Number), [yb, mb] = b.split("-").map(Number); return (yb - ya) * 12 + (mb - ma); };
 function applyRecurring() {
   let changed = false; const now = today(), cur = now.slice(0, 7);
   for (const r of store.recurring) {
-    let m = r.start, guard = 0; const last = r.plan ? shift(cur, 1) : cur;
+    let m = r.start, guard = 0; const last = r.plan ? shift(cur, 3) : cur;
     while (m <= last && guard++ < 120) {
       const [y, mm] = m.split("-").map(Number), d = Math.min(r.day, daysIn(y, mm));
       const date = `${m}-${String(d).padStart(2, "0")}`;
@@ -729,7 +730,7 @@ function projectBuy({ total, n, rate, date }) {
   const startBal = sum(accBalances(start).filter(r => r.a.type !== "Cartão de crédito"), r => r.bal);
   let bal = startBal, balNo = startBal, minBal = Infinity, minBalMonth = start, minSobra = Infinity; const rows = [], seasonal = [];
   for (let i = 0; i < 12; i++) {
-    const m = shift(start, i), planned = sum(store.tx.filter(t => t.planned && !t.recId && t.type === "out" && t.date.startsWith(m)), t => t.cents);
+    const m = shift(start, i), planned = sum(store.tx.filter(t => t.planned && !t.recId && t.type === "out" && txMonth(t) === m), t => t.cents);
     const old = store.tx.filter(t => !t.planned && t.type === "out" && t.date.startsWith(shift(m, -12)) && SEASONAL.test((t.desc || "") + " " + t.cat));
     const seas = sum(old, t => t.cents); old.forEach(t => seasonal.push({ m, desc: t.desc || t.cat, cents: t.cents }));
     const out = pr.fixed + pr.variable + planned + seas, margem = pr.income - out, parc = i < n ? p : 0;
@@ -968,8 +969,10 @@ function seedStore() {
 }
 
 /* ---------- cálculos ---------- */
+/* compra no cartão conta no mês da fatura (inv); o resto conta no mês da data */
+const txMonth = t => (t.card && t.inv) ? t.inv : t.date.slice(0, 7);
 function calc(month) {
-  const all = store.tx.filter(t => t.date.startsWith(month));
+  const all = store.tx.filter(t => txMonth(t) === month);
   const tx = all.filter(t => !t.planned), planned = all.filter(t => t.planned);
   let inc = 0, out = 0, fixed = 0; const byCat = {};
   for (const t of tx) {
@@ -990,7 +993,7 @@ function accBalances(month) {
     const m = mine.filter(t => t.date.startsWith(month));
     const cxm = sum((store.cxmov || []).filter(x => x.acc === a.id), x => x.cents);
     const paid = store.bills.filter(b => b.paid && b.acc === a.id);
-    const cartao = sum(store.tx.filter(t => !t.planned && t.card && accOf(t) === a.id && t.date.startsWith(month)), t => t.cents);
+    const cartao = sum(store.tx.filter(t => !t.planned && t.card && accOf(t) === a.id && txMonth(t) === month), t => t.cents);
     return { a, bal: a.opening + ins(mine) - outs(mine) - cxm - sum(paid, b => b.paidCents || 0), min: ins(m), mout: outs(m), cartao, fat: sum(paid.filter(b => b.paid.startsWith(month)), b => b.paidCents || 0) };
   });
 }
@@ -1411,9 +1414,11 @@ function itemRow(t) {
 }
 function viewLanc(c) {
   const cur = today().slice(0, 7), now = today();
-  const planned = store.tx.filter(t => t.planned && (t.date.startsWith(ym) || (ym === cur && t.date < now))).sort((a, b) => a.date.localeCompare(b.date));
+  const planned = store.tx.filter(t => t.planned && (txMonth(t) === ym || (ym === cur && t.date < now))).sort((a, b) => a.date.localeCompare(b.date));
+  const later = store.tx.filter(t => !t.planned && t.card && t.inv && t.inv > ym && t.date.startsWith(ym));
+  const laterNote = later.length ? `<div class="info">${later.length === 1 ? "1 compra no cartão feita neste mês ficou" : later.length + " compras no cartão feitas neste mês ficaram"} para a fatura de ${invLabel(later.map(t => t.inv).sort()[0])} (${brl(sum(later, t => t.cents))}). Elas contam como despesa do mês da fatura. <button class="link" data-m="${monthDiff(ym, later.map(t => t.inv).sort()[0])}">Ver esse mês</button></div>` : "";
   const list = [...c.tx].sort((a, b) => b.date.localeCompare(a.date)).map(itemRow).join("");
-  return `${flash ? `<div class="info">${esc(flash)}</div>` : ""}
+  return `${flash ? `<div class="info">${esc(flash)}</div>` : ""}${laterNote}
     <section class="card"><h2>Lançar por documento</h2><div class="muted">Escolha um comprovante, boleto, nota ou fatura (PDF ou foto). O app lê valor, data, favorecido e forma de pagamento e abre o lançamento já preenchido para você conferir.</div><button class="save" data-x="doc">Escolher documento</button><button class="ghost" data-x="msg">Colar mensagem do banco</button><div class="muted">Dica: no celular, compartilhe a notificação ou o SMS do banco direto para o Lança Fácil (aparece no menu Compartilhar, depois de instalar o app).</div></section>
     ${invCard()}
     ${planned.length ? `<section class="card"><h2>Previstos (ainda não pagos)</h2><div class="list">${planned.map(itemRow).join("")}</div><div class="muted">Ao dar baixa, o lançamento passa a contar no saldo e na conta escolhida.</div></section>` : ""}
@@ -1508,6 +1513,7 @@ function render() {
   if (mode !== "app") { app.innerHTML = ""; return; }
   const c = calc(ym), prev = calc(shift(ym, -1));
   const rate = c.inc > 0 ? c.bal / c.inc : null;
+  const cardTx = c.tx.filter(t => t.card && t.type === "out"), cardOutM = sum(cardTx, t => t.cents), cardInvs = [...new Set(cardTx.map(t => t.inv))].sort();
   const fixedShare = c.inc > 0 ? c.fixed / c.inc : null;
   const tabs = [["resumo", "Resumo"], ["simular", "Simular"], ["metas", "Metas"], ["lanc", "Lançar"], ["mais", "Mais"]];
   const subs = [["dicas", "Dicas"], ["plano", "Plano"], ["ajustes", "Ajustes"]]; if (assin && assin.admin) subs.push(["admin", "Clientes"]);
@@ -1522,6 +1528,7 @@ function render() {
       <div class="split"><div><div class="label">Receitas</div><div class="v num pos">${brl(c.inc)}</div></div><div><div class="label">Despesas</div><div class="v num neg">${brl(c.out)}</div></div></div>
       <div class="stats"><div><div class="label">Taxa de poupança</div><div class="v num ${rate !== null && rate < 0 ? "neg" : ""}">${rate === null ? "—" : (rate < 0 ? "−" : "") + pct(Math.abs(rate))}</div></div>
         <div><div class="label">Fixas / renda</div><div class="v num">${fixedShare === null ? "—" : pct(fixedShare)}</div></div></div>
+      ${cardOutM ? `<div class="muted" style="margin-top:8px">Inclui <b class="num">${brl(cardOutM)}</b> de compras no cartão (fatura${cardInvs.length > 1 ? "s" : ""} de ${cardInvs.map(invLabel).join(", ")}).</div>` : ""}
       ${c.pOut || c.pIn ? `<div class="fc"><div class="label">Previsto para o mês</div><div class="muted">A pagar <b class="num neg">${brl(c.pOut)}</b> · a receber <b class="num pos">${brl(c.pIn)}</b></div><div>Saldo previsto: <b class="num ${c.bal + c.pIn - c.pOut < 0 ? "neg" : ""}">${c.bal + c.pIn - c.pOut < 0 ? "−" : ""}${brl(Math.abs(c.bal + c.pIn - c.pOut))}</b></div></div>` : ""}
     </div></div>
     <div class="tabs" role="tablist">${tabs.map(t => `<button role="tab" data-tab="${t[0]}" aria-selected="${tab === t[0]}">${t[1]}</button>`).join("")}</div>
@@ -1573,6 +1580,7 @@ function openSheet(type, pre = {}, editId = null) {
     <div id="plannedbox"><button type="button" class="toggle" id="b-plan" aria-pressed="${planned}" style="width:100%">${isOut ? "É uma previsão: ainda não paguei (a data é o vencimento)" : "É uma previsão: ainda não recebi (a data é a esperada)"}</button></div>
     ${isOut ? `<div><div class="muted" style="margin-bottom:4px">Esta despesa é</div><div class="seg"><button type="button" id="b-var" aria-pressed="${!fixed}">Variável</button><button type="button" id="b-fix" aria-pressed="${fixed}">Fixa</button></div></div>` : ""}
     ${ed ? "" : `<button type="button" class="toggle" id="b-rep" aria-pressed="${repeat}">Repetir todo mês neste dia</button>`}
+    ${ed ? "" : `<div class="info" id="repinfo" style="display:none">Conta que muda de valor todo mês, como luz, água ou internet? Informe o valor médio e deixe como previsão. Quando a fatura chegar, toque em Dar baixa e informe o valor real: só aquele mês muda, o valor médio continua para os próximos.<button type="button" class="ghost" id="b-avg" style="margin-top:8px">Usar como previsão (valor médio)</button></div>`}
     ${recT ? `<button type="button" class="toggle" id="b-recall" aria-pressed="false">Aplicar também aos próximos meses deste lançamento que se repete</button>` : ""}
     ${sibs.length ? `<button type="button" class="toggle" id="b-sibs" aria-pressed="false">Aplicar às outras ${sibs.length} parcelas (mesmo valor, categoria, conta e cartão)</button>` : ""}
     <div class="err" id="err"></div>
@@ -1612,11 +1620,12 @@ function openSheet(type, pre = {}, editId = null) {
   $("f-cat").onchange = () => { sh("newcat", $("f-cat").value === "__new"); if ($("f-cat").value === "__new") $("newcat").focus(); };
   $("f-acc").onchange = () => { accTouched = true; sh("newacc", $("f-acc").value === "__new"); if ($("f-acc").value === "__new") $("newacc").focus(); };
   $("b-plan").onclick = () => { planned = !planned; pr("b-plan", planned); };
-  if ($("b-rep")) $("b-rep").onclick = () => { repeat = !repeat; pr("b-rep", repeat); if (isOut && repeat) $("b-fix").click(); };
+  if ($("b-rep")) $("b-rep").onclick = () => { repeat = !repeat; pr("b-rep", repeat); if (isOut && repeat) $("b-fix").click(); sh("repinfo", repeat && !useCard); };
+  if ($("b-avg")) $("b-avg").onclick = () => { if (!planned) { planned = true; pr("b-plan", true); } sh("repinfo", false); };
   if ($("b-recall")) $("b-recall").onclick = () => { recAll = !recAll; pr("b-recall", recAll); };
   if ($("b-sibs")) $("b-sibs").onclick = () => { sibAll = !sibAll; pr("b-sibs", sibAll); };
   if (isOut && pre.par > 1 && !ed) $("f-par").value = String(pre.par);
-  refresh();
+  refresh(); sh("repinfo", repeat && !useCard);
   if (SR && $("mic")) $("mic").onclick = () => {
     try {
       const rec = new SR(); rec.lang = "pt-BR"; rec.interimResults = false; rec.maxAlternatives = 1;
@@ -1926,12 +1935,12 @@ function cardsCard() {
   return `<section class="card"><h2>Cartões de crédito</h2>${store.cards.map(c => {
     const open = inv.filter(i => i.card.id === c.id && !i.paid), first = open[0], tot = sum(open, i => i.total);
     return `<div class="acc"><div><div class="d" style="font-weight:600">${esc(c.name)}</div><div class="m muted">${first ? `Próxima fatura: ${invLabel(first.inv)} · vence ${fmtDate(first.due)}${first.due < td ? " (vencida)" : ""}${first.total !== tot ? ` · total em aberto com parcelas futuras ${brl(tot)}` : ""}` : "Sem fatura em aberto"}${c.limit ? ` · limite ${brl(c.limit)}, usado ${pct(Math.min(1, tot / c.limit))}` : ""}</div></div><div class="num neg" style="font-weight:600">${first ? "−" + brl(first.total) : brl(0)}</div></div>`;
-  }).join("")}<div class="muted">As compras no cartão contam como despesa no dia da compra, e o dinheiro só sai da conta quando você paga a fatura.</div></section>`;
+  }).join("")}<div class="muted">As compras no cartão contam como despesa no mês da fatura (a compra feita depois do fechamento vai para o mês seguinte), e o dinheiro só sai da conta quando você paga a fatura.</div></section>`;
 }
 function invCard() {
   if (!store.cards.length) return "";
   const td = today(), cur = td.slice(0, 7);
-  const list = invoices().filter(i => i.due.startsWith(ym) || (!i.paid && ym === cur && i.due < td));
+  const list = invoices().filter(i => i.due.startsWith(ym) || i.inv === ym || (!i.paid && ym === cur && i.due < td));
   const row = i => {
     const k = i.card.id + "|" + i.inv, late = !i.paid && i.due < td;
     const st = i.paid ? `<span class="tag" style="color:var(--in);border-color:var(--in)">paga em ${fmtDate(i.paid)}</span>` : late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : i.sched ? `<span class="tag">agendada</span>` : `<span class="tag">sem agendamento</span>`;
@@ -2176,6 +2185,20 @@ function onbFinish() { store.prefs.onboarded = true; save(); $("modal").innerHTM
 
 /* ----- alertas dentro do app (teto de 2 informativos por dia) ----- */
 const quiet = () => { const d = nowD(), h = d.getHours(), w = d.getDay(); return h >= 22 || h < 8 || w === 0 || w === 6; };
+/* contas que costumam aparecer todo mês e ainda não foram lançadas neste mês */
+function missingBills(td) {
+  const cm = td.slice(0, 7), dayN = Number(td.slice(8)), prevMs = [1, 2, 3].map(i => shift(cm, -i)), known = new Set((store.recurring || []).map(r => normDesc(r.desc))), g = {};
+  store.tx.filter(t => t.type === "out" && !t.ex && !t.card && !t.parc && !t.recId).forEach(t => {
+    const k = normDesc(t.desc); if (!k || k.length < 3) return;
+    const m = t.date.slice(0, 7), o = g[k] = g[k] || { k, desc: t.desc, cat: t.cat, acc: t.acc, ms: {}, cur: false };
+    if (m === cm) o.cur = true;
+    else if (prevMs.includes(m)) { const e = o.ms[m] = o.ms[m] || { cents: 0, day: 0 }; e.cents += t.cents; e.day = Math.max(e.day, Number(t.date.slice(8))); o.desc = t.desc; o.cat = t.cat; o.acc = t.acc; }
+  });
+  return Object.values(g).filter(o => !o.cur && !known.has(o.k) && Object.keys(o.ms).length >= 2).map(o => {
+    const v = Object.values(o.ms), day = Math.round(sum(v, e => e.day) / v.length);
+    return { k: o.k, id: normTxt(o.k).replace(/[^a-z]+/g, "-"), desc: o.desc, cat: o.cat, acc: o.acc, n: v.length, cents: Math.round(sum(v, e => e.cents) / v.length), day };
+  }).filter(o => dayN >= Math.min(o.day + 2, 28)).sort((a, b) => b.cents - a.cents).slice(0, 3);
+}
 function alertList() {
   const td = today(), dis = LSG("lf.dis", {}), crit = [], info = [];
   const liquid = sum(accBalances(ym).filter(r => !isCard(r.a)), r => r.bal);
@@ -2184,6 +2207,7 @@ function alertList() {
   const monthStart = td.slice(0, 7) + "-01", oldOpen = openItems(-1).filter(x => x.date < monthStart && x.type === "out");
   if (oldOpen.length) { const o = oldOpen[0]; crit.push({ key: "old:" + td, cls: "bad", text: `Atenção: ${oldOpen.length} conta${oldOpen.length > 1 ? "s" : ""} de mês anterior ainda em aberto, somando ${brl(sum(oldOpen, x => x.cents))}. A mais antiga: ${o.title}, venceu em ${fmtDate(o.date)} (${brl(o.cents)}).`, acts: [[o.kind === "fat" ? "Pagar fatura" : "Dar baixa", (o.kind === "fat" ? "bpay:" : "baixa:") + o.id]] }); }
   dueSoon(3).filter(i => i.due >= monthStart).forEach(i => crit.push({ key: "fat:" + i.card.id + ":" + i.inv + ":" + td, cls: i.due < td ? "bad" : "", text: i.due < td ? `A fatura do ${i.card.name} (${invLabel(i.inv)}) venceu em ${fmtDate(i.due)}: ${brl(i.total)}.` : `A fatura do ${i.card.name} (${invLabel(i.inv)}) vence ${i.due === td ? "hoje" : "em " + fmtDate(i.due)}: ${brl(i.total)}. Ela sai da conta ${accName(i.acc)}.`, acts: [["Ver faturas", "go:lanc"], ["Ok", "dis:fat:" + i.card.id + ":" + i.inv + ":" + td]] }));
+  missingBills(td).forEach(m => info.push({ key: "miss:" + m.id + ":" + td.slice(0, 7), cls: "", text: `${m.desc} veio em ${m.n} dos últimos 3 meses (cerca de ${brl(m.cents)}, por volta do dia ${m.day}) e ainda não foi lançada neste mês. Será que esqueceu?`, acts: [["Lançar agora", "missadd:" + m.id], ["Repetir todo mês", "missrep:" + m.id], ["Não vem este mês", "dis:miss:" + m.id + ":" + td.slice(0, 7)]] }));
   const subs = {}; store.tx.filter(t => t.type === "out" && t.cat === "Assinaturas" && t.date.startsWith(td.slice(0, 7)) && !t.ex).forEach(t => { (subs[normDesc(t.desc)] = subs[normDesc(t.desc)] || []).push(t); });
   Object.entries(subs).filter(([k, v]) => k && v.length > 1).forEach(([k, v]) => crit.push({ key: "dup:" + k + ":" + td.slice(0, 7), cls: "bad", text: `Assinatura possivelmente duplicada: "${v[0].desc}" aparece ${v.length} vezes neste mês (${brl(sum(v, t => t.cents))}).`, acts: [["Marcar para cancelar", "canc:" + k + "|" + v[0].desc], ["Ignorar", "dis:dup:" + k + ":" + td.slice(0, 7)]] }));
   (store.prefs.cancelar || []).forEach(c => crit.push({ key: "canc:" + c.id, cls: "", text: `Lembrete: cancelar a assinatura "${c.desc}".`, acts: [["Já cancelei", "cancdone:" + c.id]], fixed: true }));
@@ -2405,6 +2429,12 @@ function xClick(t) {
   if (k === "go") { tab = a; flash = ""; render(); window.scrollTo(0, 0); return true; }
   if (k === "dis") { const d = LSG("lf.dis", {}); d[x.slice(4)] = 1; LSS("lf.dis", d); render(); return true; }
   if (k === "canc") { const [key, desc] = x.slice(5).split("|"); (store.prefs.cancelar = store.prefs.cancelar || []).push({ id: uid(), desc }); const d = LSG("lf.dis", {}); d["dup:" + key + ":" + today().slice(0, 7)] = 1; LSS("lf.dis", d); save(); render(); return true; }
+  if (k === "missadd" || k === "missrep") {
+    const m = missingBills(today()).find(z => z.id === a); if (!m) { render(); return true; }
+    const d = today().slice(0, 7) + "-" + pad2(Math.min(Math.max(m.day, 1), daysIn(...today().slice(0, 7).split("-").map(Number))));
+    openSheet("out", { val: (m.cents / 100).toFixed(2).replace(".", ","), desc: m.desc, cat: m.cat, acc: m.acc, date: k === "missrep" ? d : today(), repeat: k === "missrep", planned: k === "missrep", note: k === "missrep" ? "Confira o valor médio e o dia. A conta passa a ser prevista todo mês e você dá baixa com o valor real quando chegar." : "Valor e categoria copiados dos meses anteriores. Confira antes de salvar." });
+    return true;
+  }
   if (k === "cancdone") { store.prefs.cancelar = (store.prefs.cancelar || []).filter(c => c.id !== a); save(); render(); return true; }
   if (k === "sob") { const c = store.caixinhas.find(y => y.id === a), v = Number(b); if (c && v > 0) { store.cxmov.push({ id: uid(), cx: c.id, date: today(), cents: v, kind: "in", acc: store.lastAcc || store.accounts[0].id }); const d = LSG("lf.dis", {}); d["sob:" + today()] = 1; LSS("lf.dis", d); save(); flash = `Guardado ${brl(v)} em ${c.name}.`; render(); } return true; }
   if (k === "rf") { return simClick({ dataset: { rf: x.slice(3) } }) || true; }
