@@ -19,6 +19,7 @@ Abra o endereço do GitHub Pages no celular e escolha "Adicionar à tela inicial
 - Conta e nuvem opcionais (Supabase): cópia criptografada, abre em outro aparelho. Veja `NUVEM.md`.
 - Lançar por documento: PDF com texto é lido no próprio aparelho (pdf.js em `vendor/pdfjs`); fotos e PDFs escaneados são lidos por OCR local (tesseract.js em `vendor/ocr`, baixa ~5 MB na primeira vez). O servidor Claude (`SERVIDOR.md`) é opcional e lê melhor. Sempre abre o lançamento preenchido para conferir.
 - Assistente Claude: pronto no código, depende do servidor (`SERVIDOR.md`).
+- Cobrança mensal para outras pessoas (teste grátis, carência, bloqueio e painel de clientes): `supabase/assinaturas.sql` e `ASSINATURAS.md`. Só funciona no modo nuvem e só vale depois de rodar o SQL.
 
 ## Falta para vender
 1. Cobrança do uso do Claude por usuário e limite por plano (login e dados na nuvem já existem, veja `NUVEM.md`).
