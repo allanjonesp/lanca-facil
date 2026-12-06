@@ -111,6 +111,16 @@ section.card.attn { border-color: var(--out); box-shadow: 0 0 0 1px var(--out-so
 .fchips { display: flex; gap: 6px; flex-wrap: wrap; }
 .fchip { border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 999px; padding: 4px 12px; font-size: 13px; cursor: pointer; font-family: inherit; }
 .fchip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.rowbtn { text-align: left; background: transparent; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; width: 100%; min-width: 0; }
+.cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+.cal .wd { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+.cal .cd { border: 1px solid transparent; border-radius: 10px; padding: 6px 0 4px; font-size: 13px; background: transparent; color: inherit; font-family: inherit; min-height: 38px; }
+.cal button.cd { border-color: var(--line); cursor: pointer; }
+.cal .cd.sel { border-color: var(--accent); background: var(--surface); font-weight: 600; }
+.cal .cd.today { font-weight: 700; text-decoration: underline; }
+.cal .dot { display: block; width: 6px; height: 6px; border-radius: 50%; margin: 3px auto 0; background: var(--warn); }
+.cal .dot.late { background: var(--out); } .cal .dot.paid { background: var(--in); }
+.fcsvg { width: 100%; height: auto; display: block; }
 .mrow { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; width: 100%; text-align: left; background: transparent; border: 0; border-top: 1px solid var(--line); padding: 10px 0; color: inherit; font: inherit; cursor: pointer; align-items: center; }
 .mrow:first-child { border-top: 0; }
 .mrow .d { font-weight: 500; overflow-wrap: anywhere; }
@@ -251,6 +261,7 @@ const CAN_CRYPTO = !!(window.crypto && crypto.subtle);
 let mode = "boot";            // setup | lock | app
 let store = null, key = null, salt = null;
 let tab = "resumo", ym = today().slice(0, 7), armed = null, hiddenAt = 0, idleT = 0;
+let pendingShare = (() => { try { const q = new URLSearchParams(location.search); if (!q.has("text") && !q.has("title")) return ""; const v = [q.get("title"), q.get("text"), q.get("url")].filter(Boolean).join("\n"); history.replaceState(null, "", location.pathname); return v; } catch (_) { return ""; } })();
 let flash = "";               // mensagem curta em Ajustes
 
 /* ---------- criptografia ---------- */
@@ -1140,22 +1151,63 @@ function openItems(days) {
   for (const i of invoices()) { if (i.paid || i.due > lim) continue; out.push({ kind: "fat", id: i.card.id + "|" + i.inv, type: "out", date: i.due, cents: i.total, title: "Fatura " + i.card.name + " · " + invLabel(i.inv), sub: i.close > td ? "ainda aberta, fecha " + fmtDate(i.close) : "fechada" }); }
   return out.sort((a, b) => a.date.localeCompare(b.date) || b.cents - a.cents);
 }
+function openRow(x) {
+  const td = today(), cur = td.slice(0, 7), d = dayDiff(td, x.date), isLate = x.open !== false && x.date < td, prevM = x.open !== false && x.date.slice(0, 7) < cur;
+  const when = x.open === false ? "pago" : isLate ? `venceu ${fmtDate(x.date)}, há ${d} dia${d > 1 ? "s" : ""}` : x.date === td ? "vence hoje" : `vence ${fmtDate(x.date)}, em ${-d} dia${-d > 1 ? "s" : ""}`;
+  const act = x.open === false ? "" : x.kind === "fat" ? `<button class="ghost" data-bpay="${esc(x.id)}" style="padding:4px 10px;font-size:13px">Pagar fatura</button>` : `<button class="ghost" data-baixa="${x.id}" style="padding:4px 10px;font-size:13px">${x.type === "in" ? "Dar baixa (recebi)" : "Dar baixa (paguei)"}</button>`;
+  return `<div class="item"><div><div class="d">${esc(x.title)}</div><div class="m">${when}${x.sub ? " · " + esc(x.sub) : ""}${prevM ? `<span class="tag" style="color:var(--out);border-color:var(--out)">de ${monthTag(x.date)}</span>` : ""}</div></div>
+    <div class="a num ${x.type === "in" ? "pos" : "neg"}">${x.type === "in" ? "+" : "−"}${brl(x.cents)}</div>${act ? `<div class="acts">${act}</div>` : ""}</div>`;
+}
 function openCard() {
   const items = openItems(14); if (!items.length) return "";
   const td = today(), cur = td.slice(0, 7), late = items.filter(x => x.date < td), now = items.filter(x => x.date === td), soon = items.filter(x => x.date > td);
   const tot = (a, ty) => sum(a.filter(x => x.type === ty), x => x.cents);
   const old = late.filter(x => x.date.slice(0, 7) < cur);
-  const row = x => {
-    const d = dayDiff(td, x.date), isLate = x.date < td, prevM = x.date.slice(0, 7) < cur;
-    const when = isLate ? `venceu ${fmtDate(x.date)}, há ${d} dia${d > 1 ? "s" : ""}` : x.date === td ? "vence hoje" : `vence ${fmtDate(x.date)}, em ${-d} dia${-d > 1 ? "s" : ""}`;
-    const act = x.kind === "fat" ? `<button class="ghost" data-bpay="${esc(x.id)}" style="padding:4px 10px;font-size:13px">Pagar fatura</button>` : `<button class="ghost" data-baixa="${x.id}" style="padding:4px 10px;font-size:13px">${x.type === "in" ? "Dar baixa (recebi)" : "Dar baixa (paguei)"}</button>`;
-    return `<div class="item"><div><div class="d">${esc(x.title)}</div><div class="m">${when} · ${esc(x.sub)}${prevM ? `<span class="tag" style="color:var(--out);border-color:var(--out)">de ${monthTag(x.date)}</span>` : ""}</div></div>
-      <div class="a num ${x.type === "in" ? "pos" : "neg"}">${x.type === "in" ? "+" : "−"}${brl(x.cents)}</div><div class="acts">${act}</div></div>`;
-  };
-  const sec = (title, a, cls) => a.length ? `<div class="osec ${cls || ""}"><span>${title} (${a.length})</span><span class="num">${tot(a, "out") ? "a pagar " + brl(tot(a, "out")) : ""}${tot(a, "out") && tot(a, "in") ? " · " : ""}${tot(a, "in") ? "a receber " + brl(tot(a, "in")) : ""}</span></div><div class="list">${a.map(row).join("")}</div>` : "";
+  const sec = (title, a, cls) => a.length ? `<div class="osec ${cls || ""}"><span>${title} (${a.length})</span><span class="num">${tot(a, "out") ? "a pagar " + brl(tot(a, "out")) : ""}${tot(a, "out") && tot(a, "in") ? " · " : ""}${tot(a, "in") ? "a receber " + brl(tot(a, "in")) : ""}</span></div><div class="list">${a.map(openRow).join("")}</div>` : "";
   const head = late.length ? `<div class="alert bad"><b>${late.length} em atraso${tot(late, "out") ? `, ${brl(tot(late, "out"))} a pagar` : ""}.</b>${old.length ? ` ${old.length} ${old.length > 1 ? "são" : "é"} de mês anterior: pague primeiro para não esquecer.` : ""}</div>` : "";
   return `<section class="card ${late.length ? "attn" : ""}" id="openC"><h2>Contas em aberto</h2>${head}${sec("Em atraso", late, "late")}${sec("Vencem hoje", now)}${sec("Próximos 14 dias", soon)}
     <div class="muted">Aparecem aqui as contas previstas e as faturas ainda não pagas, de qualquer mês. Ao dar baixa, saem da lista e entram no saldo.</div></section>`;
+}
+let calSel = "";
+function calItems(month) {
+  const res = [];
+  for (const t of store.tx) { if (!t.planned || t.card || !t.date.startsWith(month)) continue; res.push({ kind: "tx", id: t.id, type: t.type, date: t.date, cents: t.cents, title: t.desc || t.cat, sub: t.cat, open: true }); }
+  for (const i of invoices()) { if (!i.due.startsWith(month)) continue; res.push({ kind: "fat", id: i.card.id + "|" + i.inv, type: "out", date: i.due, cents: i.paid ? i.paidCents : i.total, title: "Fatura " + i.card.name + " · " + invLabel(i.inv), sub: i.paid ? "paga em " + fmtDate(i.paid) : "", open: !i.paid }); }
+  return res.sort((a, b) => a.date.localeCompare(b.date) || b.cents - a.cents);
+}
+function calCard() {
+  const td = today(), items = calItems(ym), [y, m] = ym.split("-").map(Number), first = new Date(y, m - 1, 1).getDay(), days = new Date(y, m, 0).getDate();
+  const byDay = {}; items.forEach(x => { (byDay[x.date] = byDay[x.date] || []).push(x); });
+  const st = list => list.some(x => x.open && x.date < td) ? "late" : list.some(x => x.open) ? "" : "paid";
+  let cells = ["D", "S", "T", "Q", "Q", "S", "S"].map(w => `<div class="wd">${w}</div>`).join("") + '<div></div>'.repeat(first);
+  for (let d = 1; d <= days; d++) {
+    const iso = `${ym}-${String(d).padStart(2, "0")}`, l = byDay[iso], cls = `cd${iso === td ? " today" : ""}${calSel === iso ? " sel" : ""}`;
+    cells += l ? `<button class="${cls}" data-cd="${iso}" aria-label="Dia ${d}: ${l.length} vencimento${l.length > 1 ? "s" : ""}">${d}<i class="dot ${st(l)}"></i></button>` : `<div class="${cls}">${d}</div>`;
+  }
+  const open = items.filter(x => x.open), sel = byDay[calSel] || [];
+  const tot = ty => sum(open.filter(x => x.type === ty), x => x.cents);
+  return `<section class="card"><h2>Calendário de vencimentos</h2>
+    <div class="cal">${cells}</div>
+    <div class="muted"><span class="dot late" style="display:inline-block;margin:0 4px 0 0"></span>em atraso <span class="dot" style="display:inline-block;margin:0 4px 0 10px"></span>a vencer <span class="dot paid" style="display:inline-block;margin:0 4px 0 10px"></span>pago</div>
+    ${items.length ? `<div class="muted">Em aberto neste mês: a pagar <b class="num neg">${brl(tot("out"))}</b> · a receber <b class="num pos">${brl(tot("in"))}</b></div>` : `<div class="empty">Nenhum vencimento neste mês.</div>`}
+    ${sel.length ? `<div class="list">${sel.map(openRow).join("")}</div>` : items.length ? `<div class="muted">Toque em um dia com ponto para ver as contas.</div>` : ""}</section>`;
+}
+function forecastCard() {
+  const td = today(), H = 30, ev = openItems(H);
+  const start = sum(accBalances(td.slice(0, 7)).filter(r => !isCard(r.a)), r => r.bal);
+  const by = new Array(H + 1).fill(0); let late = 0;
+  for (const x of ev) { const d = Math.max(0, dayDiff(x.date, td)), v = x.type === "in" ? x.cents : -x.cents; by[d] += v; if (x.date < td) late++; }
+  const ser = []; let bal = start; for (let d = 0; d <= H; d++) { bal += by[d]; ser.push(bal); }
+  const lo = Math.min(...ser, start), hi = Math.max(...ser, start), min = Math.min(...ser), minD = ser.indexOf(min), neg = ser.findIndex(v => v < 0);
+  const W = 300, Hh = 80, rng = Math.max(1, hi - lo), X = d => 6 + d * (W - 12) / H, Y = v => 6 + (hi - v) * (Hh - 12) / rng;
+  const pts = ser.map((v, d) => `${X(d).toFixed(1)},${Y(v).toFixed(1)}`).join(" ");
+  const zero = lo < 0 && hi > 0 ? `<line x1="0" x2="${W}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}" stroke="var(--muted)" stroke-dasharray="4 4" stroke-width="1"/>` : "";
+  const msg = start < 0 ? `<div class="alert bad">Seu saldo já está negativo hoje (${brl(start)}).${neg >= 0 && min < start ? ` Pela previsão, chega a ${brl(min)} em ${fmtDate(addDaysIso(td, minD))}.` : ""}</div>`
+    : neg >= 0 ? `<div class="alert bad">Pela previsão, o saldo fica negativo em <b>${fmtDate(addDaysIso(td, neg))}</b> (${brl(ser[neg])}). Menor ponto: ${brl(min)} em ${fmtDate(addDaysIso(td, minD))}.</div>`
+    : `<div class="muted">O saldo previsto não fica negativo nos próximos 30 dias. Menor saldo: <b class="num">${brl(min)}</b> em ${fmtDate(addDaysIso(td, minD))}.</div>`;
+  return `<section class="card"><h2>Previsão do saldo (30 dias)</h2>${msg}
+    <svg class="fcsvg" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="Previsão do saldo nos próximos 30 dias">${zero}<polyline fill="none" stroke="${min < 0 ? "var(--out)" : "var(--accent)"}" stroke-width="2" points="${pts}"/>${neg >= 0 ? `<circle cx="${X(neg).toFixed(1)}" cy="${Y(ser[neg]).toFixed(1)}" r="4" fill="var(--out)"/>` : ""}</svg>
+    <div class="muted">Hoje ${brl(start)} → em 30 dias ${brl(ser[H])}. Considera o saldo das contas (sem cartão), as contas previstas e as faturas abertas.${late ? " Contas em atraso entram no dia de hoje." : ""} Não inclui gastos que você ainda vai fazer.</div></section>`;
 }
 function miniList(c) {
   const all = [...c.tx].sort((a, b) => b.date.localeCompare(a.date)), rows = all.filter(t => homeF === "all" || t.type === homeF), show = rows.slice(0, 6);
@@ -1185,8 +1237,10 @@ function viewResumo(c, prev, rate) {
   }
   return `${openCard()}${alertCenter()}${alerts.length ? `<section class="card"><h2>Pontos de atenção</h2>${alerts.map(a => `<div class="alert ${a[0]}">${esc(a[1])}</div>`).join("")}</section>` : ""}
     ${accountsCard()}
+    ${forecastCard()}
     ${cardsCard()}
     ${miniList(c)}
+    ${calCard()}
     ${budgetCard(c)}
     <section class="card"><h2>Maiores gastos</h2>
       ${top.length ? top.map(([k, v]) => `<div class="cat"><div class="row"><span>${esc(k)}</span><b class="num">${brl(v)}${c.inc > 0 ? ` · ${pct(v / c.inc)}` : ""}</b></div><div class="bar"><i style="width:${Math.max(4, v / maxTop * 100)}%"></i></div></div>`).join("") : `<div class="empty">Sem despesas neste mês.</div>`}
@@ -1228,18 +1282,22 @@ function viewDicas(c, prev) {
     </section>`;
 }
 
+let rowX = "";
 function itemRow(t) {
   const late = t.planned && t.date < today();
-  const multi = store.accounts.length > 1;
+  const multi = store.accounts.length > 1, open = rowX === t.id;
+  const tags = `${t.card && cardById(t.card) ? `<span class="tag cc">cartão ${esc(cardById(t.card).name)} · fatura ${invLabel(t.inv)}</span>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : ""}${t.ex ? `<span class="tag">exemplo</span>` : ""}`;
   return `<div class="item">
-      <div><div class="d">${esc(t.desc || t.cat)}</div>
-        <div class="m">${fmtDate(t.date)} · ${esc(t.cat)}${multi ? " · " + esc(accName(accOf(t))) : ""}${t.card && cardById(t.card) ? `<span class="tag cc">cartão ${esc(cardById(t.card).name)} · fatura ${invLabel(t.inv)}</span>` : ""}${t.type === "out" ? `<button class="tag" data-fix="${t.id}" aria-label="Alternar entre fixa e variável">${t.fixed ? "fixa" : "variável"}</button>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : ""}${t.ex ? `<span class="tag">exemplo</span>` : ""}</div></div>
+      <button class="rowbtn" data-rx="${t.id}" aria-expanded="${open}" aria-label="Opções do lançamento"><div class="d">${esc(t.desc || t.cat)}</div>
+        <div class="m">${fmtDate(t.date)} · ${esc(t.cat)}${multi ? " · " + esc(accName(accOf(t))) : ""}${tags}</div></button>
       <div class="a num ${t.type === "in" ? "pos" : "neg"}">${t.type === "in" ? "+" : "−"}${brl(t.cents)}</div>
-      <div class="acts"><select class="catsel" data-cat="${t.id}" aria-label="Categoria">${catOpts(t.type === "in" ? catsIn() : catsOut(), t.cat)}</select>
+      ${t.planned && !open ? `<div class="acts"><button class="ghost" data-baixa="${t.id}" style="padding:4px 10px;font-size:13px">${t.type === "in" ? "Dar baixa (recebi)" : "Dar baixa (paguei)"}</button></div>` : ""}
+      ${open ? `<div class="acts" style="flex-wrap:wrap"><select class="catsel" data-cat="${t.id}" aria-label="Categoria">${catOpts(t.type === "in" ? catsIn() : catsOut(), t.cat)}</select>
       ${multi ? `<select class="catsel" data-acc="${t.id}" aria-label="Conta">${accOptions(accOf(t))}</select>` : ""}
+      ${t.type === "out" ? `<button class="tag" data-fix="${t.id}" aria-label="Alternar entre fixa e variável">${t.fixed ? "fixa" : "variável"}</button>` : ""}
       ${t.planned ? `<button class="ghost" data-baixa="${t.id}" style="padding:4px 10px;font-size:13px">${t.type === "in" ? "Dar baixa (recebi)" : "Dar baixa (paguei)"}</button>` : ""}
       <button class="ghost" data-edit="${t.id}" style="padding:4px 10px;font-size:13px">Editar</button>
-      <button class="del ${armed === t.id ? "sure" : ""}" data-del="${t.id}" style="grid-column:auto">${armed === t.id ? "Toque para confirmar" : "Apagar"}</button></div>
+      <button class="del ${armed === t.id ? "sure" : ""}" data-del="${t.id}" style="grid-column:auto">${armed === t.id ? "Toque para confirmar" : "Apagar"}</button></div>` : ""}
     </div>`;
 }
 function viewLanc(c) {
@@ -1247,10 +1305,10 @@ function viewLanc(c) {
   const planned = store.tx.filter(t => t.planned && (t.date.startsWith(ym) || (ym === cur && t.date < now))).sort((a, b) => a.date.localeCompare(b.date));
   const list = [...c.tx].sort((a, b) => b.date.localeCompare(a.date)).map(itemRow).join("");
   return `${flash ? `<div class="info">${esc(flash)}</div>` : ""}
-    <section class="card"><h2>Lançar por documento</h2><div class="muted">Escolha um comprovante, boleto, nota ou fatura (PDF ou foto). O app lê valor, data, favorecido e forma de pagamento e abre o lançamento já preenchido para você conferir.</div><button class="save" data-x="doc">Escolher documento</button></section>
+    <section class="card"><h2>Lançar por documento</h2><div class="muted">Escolha um comprovante, boleto, nota ou fatura (PDF ou foto). O app lê valor, data, favorecido e forma de pagamento e abre o lançamento já preenchido para você conferir.</div><button class="save" data-x="doc">Escolher documento</button><button class="ghost" data-x="msg">Colar mensagem do banco</button><div class="muted">Dica: no celular, compartilhe a notificação ou o SMS do banco direto para o Lança Fácil (aparece no menu Compartilhar, depois de instalar o app).</div></section>
     ${invCard()}
     ${planned.length ? `<section class="card"><h2>Previstos (ainda não pagos)</h2><div class="list">${planned.map(itemRow).join("")}</div><div class="muted">Ao dar baixa, o lançamento passa a contar no saldo e na conta escolhida.</div></section>` : ""}
-    <section class="card"><h2>Lançamentos</h2><div class="list">${list || `<div class="empty">Nada lançado neste mês. Use os botões abaixo.</div>`}</div></section>`;
+    <section class="card"><h2>Lançamentos</h2><div class="list">${list || `<div class="empty">Nada lançado neste mês. Use os botões abaixo.</div>`}</div>${list ? `<div class="muted">Toque em um lançamento para ver as opções: categoria, conta, editar e apagar.</div>` : ""}</section>`;
 }
 
 function viewPlano(c) {
@@ -1358,6 +1416,7 @@ function render() {
     <div class="tabs" role="tablist">${tabs.map(t => `<button role="tab" data-tab="${t[0]}" aria-selected="${tab === t[0]}">${t[1]}</button>`).join("")}</div>
     ${body}`;
   updBadge();
+  if (pendingShare && !$("modal").innerHTML) { const sh = pendingShare; pendingShare = ""; setTimeout(() => { if (mode === "app") msgFinish(sh); }, 0); }
   if (!store.prefs.onboarded && !onbShown && !$("modal").innerHTML) { onbShown = true; setTimeout(() => { if (mode === "app") onbOpen(1); }, 0); }
 }
 
@@ -1379,7 +1438,7 @@ function openSheet(type, pre = {}, editId = null) {
   <div class="scrim" id="scrim"><form class="sheet" id="form" novalidate>
     <h2>${ed ? (isOut ? "Editar despesa" : "Editar receita") : (isOut ? "Nova despesa" : "Nova receita")}</h2>
     ${!ed && SR ? `<div class="mic"><button type="button" class="ghost" id="mic">Falar o lançamento</button></div><div class="muted" id="micmsg">Ex.: "gastei 45 reais no mercado". O reconhecimento de voz do navegador pode enviar o áudio ao serviço do fabricante.</div>` : ""}
-    ${!ed ? `<div class="mic"><button type="button" class="ghost" id="docBtn">Ler documento (PDF ou foto)</button></div>` : ""}
+    ${!ed ? `<div class="mic"><button type="button" class="ghost" id="docBtn">Ler documento (PDF ou foto)</button><button type="button" class="ghost" id="msgBtn">Colar mensagem do banco</button></div>` : ""}
     ${pre.note ? `<div class="info">${esc(pre.note)}</div>` : ""}
     <label>Valor (R$)<input class="amount" id="f-val" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${esc(pre.val || "")}"></label>
     <div class="muted" id="parinfo" style="display:none"></div>
@@ -1457,6 +1516,7 @@ function openSheet(type, pre = {}, editId = null) {
     } catch (_) { $("micmsg").textContent = "Este navegador não conseguiu iniciar o microfone."; }
   };
   if ($("docBtn")) $("docBtn").onclick = () => docPick();
+  if ($("msgBtn")) $("msgBtn").onclick = () => msgOpen();
   $("cancel").onclick = () => { $("modal").innerHTML = ""; };
   $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
   $("form").addEventListener("submit", e => {
@@ -1561,7 +1621,45 @@ function docPick() {
   document.body.appendChild(inp); inp.click();
 }
 const docKind = f => (/pdf/i.test(f.type) || /\.pdf$/i.test(f.name)) ? "pdf" : /^image\//.test(f.type) ? "image" : (/text\/plain/.test(f.type) || /\.txt$/i.test(f.name)) ? "text" : "";
-function docModal(html) { $("modal").innerHTML = `<div class="scrim" id="scrim"><div class="sheet"><h2>Ler documento</h2>${html}</div></div>`; }
+function docModal(html, title) { $("modal").innerHTML = `<div class="scrim" id="scrim"><div class="sheet"><h2>${esc(title || "Ler documento")}</h2>${html}</div></div>`; }
+/* ---------- mensagem do banco (colar ou compartilhar) ---------- */
+function parseBankMsg(raw) {
+  const text = raw.replace(/ /g, " ").replace(/[ \t]+/g, " ").trim(), low = normTxt(text), NUM = "(\\d{1,3}(?:\\.\\d{3})*,\\d{2}|\\d+,\\d{2})";
+  let cents = 0;
+  for (const m of low.matchAll(new RegExp("r\\$\\s*" + NUM, "g"))) { const before = low.slice(Math.max(0, m.index - 28), m.index); if (/(saldo|limite|disponivel|tarifa)[^.]{0,22}$/.test(before)) continue; cents = parseMoney(m[1]); break; }
+  if (!cents) return parseDocText(text);
+  const type = /recebeu|recebido|recebida|te enviou|te transferiu|credito em conta|deposito|transferencia recebida|pix recebido/.test(low) ? "in" : "out";
+  const STOP = "(?=\\s*(?:[.,;\\n]|$|r\\$|\\bvalor\\b|\\bdia\\b|\\bas\\b|\\bàs\\b|\\d{2}\\/\\d{2}|\\s+(?:no|na|com|usando|via|em|de|valor|ontem|hoje)\\b))";
+  let who = "";
+  const tryRe = res => { for (const re of res) { const m = text.match(new RegExp(re + STOP, "i")); if (m && m[1].trim().length >= 2) return m[1].trim(); } return ""; };
+  if (type === "in") who = tryRe(["(?:recebeu|recebido|recebida)[^.\\n]*?\\bde\\s+([^.\\n,]+?)", "([A-ZÀ-Ú][A-ZÀ-Ú .'-]{2,40}?)\\s+te\\s+(?:enviou|transferiu)"]);
+  else who = tryRe(["(?:pix|transfer[eê]ncia|transferiu|pagamento|pagou|enviou)[^.\\n]*?\\bpara\\s+([^.\\n,]+?)", "(?:compra|d[eé]bito|cr[eé]dito|pagamento)[^.\\n]*?\\bem\\s+([^.\\n,]+?)", "\\bem\\s+([A-Z0-9][A-Z0-9 .*&'-]{2,40}?)"]);
+  who = who.replace(/\b\d{2}\/\d{2}(\/\d{2,4})?\b/g, "").replace(/\s+/g, " ").trim();
+  const desc = who.split(" ").map(w => w.length > 2 ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : w.toLowerCase()).join(" ").slice(0, 50);
+  let date = today();
+  const dm = low.match(/(\d{2})\/(\d{2})(?:\/(\d{2,4}))?/);
+  if (/\bontem\b/.test(low)) date = addDaysIso(today(), -1);
+  else if (dm) { let y = dm[3] ? Number(dm[3].length === 2 ? "20" + dm[3] : dm[3]) : Number(today().slice(0, 4)); let iso = `${y}-${dm[2]}-${dm[1]}`; if (!dm[3] && iso > addDaysIso(today(), 2)) iso = `${y - 1}-${dm[2]}-${dm[1]}`; if (DATE_OK(iso)) date = iso; }
+  const credit = type === "out" && (/credito/.test(low) && !/debito/.test(low));
+  const pay = /\bpix\b/.test(low) ? "Pix" : /debito/.test(low) ? "Débito" : credit ? "Crédito" : /boleto/.test(low) ? "Boleto" : "";
+  const pm = low.match(/(?:parcelad[oa] em|em)\s*(\d{1,2})\s*(?:x|parcelas)\b|(\d{1,2})\s*x\b/); const par = pay === "Crédito" && pm ? Math.min(24, Number(pm[1] || pm[2]) || 1) : 1;
+  const cat = type === "out" ? (classify(desc + " " + low.slice(0, 200)) || "Outros") : incomeCat(desc);
+  return { type, cents, date, desc, cat, pay, par, planned: false, conf: "media", how: "" };
+}
+function msgFinish(t) {
+  if (!t || t.replace(/\s/g, "").length < 8) return;
+  const d = parseBankMsg(t);
+  docFinish(d, "Lido da mensagem do banco. Confira valor, favorecido e data antes de salvar.");
+}
+function msgOpen(prefill) {
+  docModal(`<div class="muted">Cole a notificação ou o SMS do banco (compra, Pix, débito). O app lê o valor, o favorecido e a data. Nada sai do aparelho.</div>
+    <label>Mensagem<textarea id="m-txt" rows="5" placeholder="Ex.: Compra aprovada R$ 45,90 em PADARIA PAO QUENTE, 05/12" style="width:100%;font:inherit">${esc(prefill || "")}</textarea></label>
+    <div class="err" id="docErr"></div><button class="save" id="m-go">Ler mensagem</button><button class="ghost" id="docCancel">Cancelar</button>`, "Mensagem do banco");
+  $("docCancel").onclick = () => { $("modal").innerHTML = ""; };
+  $("m-go").onclick = () => { const v = $("m-txt").value; if (v.replace(/\s/g, "").length < 8) { $("docErr").className = "err"; $("docErr").textContent = "Cole o texto da mensagem."; return; } msgFinish(v); };
+  setTimeout(() => $("m-txt") && $("m-txt").focus(), 50);
+}
+
 function docStart(f) {
   const kind = docKind(f), kb = Math.max(1, Math.round(f.size / 1024));
   if (!kind) { docModal(`<div class="err">Esse tipo de arquivo não é aceito. Use PDF, foto (JPG, PNG) ou texto.</div><button class="ghost" id="docCancel">Fechar</button>`); $("docCancel").onclick = () => { $("modal").innerHTML = ""; }; return; }
@@ -1768,7 +1866,9 @@ function cardsPlano() {
 }
 function cardClick(t) {
   const d = t.dataset;
+  if (d.cd) { calSel = calSel === d.cd ? "" : d.cd; render(); return true; }
   if (d.hf) { homeF = d.hf; render(); return true; }
+  if (d.rx) { rowX = rowX === d.rx ? "" : d.rx; armed = null; render(); return true; }
   if (d.edit) { const x = store.tx.find(y => y.id === d.edit); if (x) openSheet(x.type, editPre(x), x.id); return true; }
   if (d.bexp) { expInv = expInv === d.bexp ? "" : d.bexp; render(); return true; }
   if (d.bpay) { openBill("pay", d.bpay); return true; }
@@ -2165,6 +2265,7 @@ function xClick(t) {
   if (k === "hide") { HIDE = !HIDE; try { localStorage.setItem("lf.hide", HIDE ? "1" : "0"); } catch (_) {} render(); return true; }
   if (k === "vmic") { vqStart(); return true; }
   if (k === "doc") { docPick(); return true; }
+  if (k === "msg") { msgOpen(); return true; }
   if (k === "baixa") { openBaixa(a); return true; }
   if (k === "bpay") { openBill("pay", a); return true; }
   if (k === "vcancel") { clearInterval(vqT); vq = null; vqRender(); return true; }
