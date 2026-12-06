@@ -120,6 +120,8 @@ section.card.attn { border-color: var(--out); box-shadow: 0 0 0 1px var(--out-so
 .cal .cd.today { font-weight: 700; text-decoration: underline; }
 .cal .dot { display: block; width: 6px; height: 6px; border-radius: 50%; margin: 3px auto 0; background: var(--warn); }
 .cal .dot.late { background: var(--out); } .cal .dot.paid { background: var(--in); }
+.pixbox { border: 1px dashed var(--line); border-radius: 10px; padding: 10px; word-break: break-all; font-size: 14px; user-select: all; }
+.linkbtn { display: block; text-align: center; text-decoration: none; border: 1px solid var(--line); border-radius: 12px; padding: 11px; color: inherit; font-weight: 500; }
 .fcsvg { width: 100%; height: auto; display: block; }
 .mrow { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; width: 100%; text-align: left; background: transparent; border: 0; border-top: 1px solid var(--line); padding: 10px 0; color: inherit; font: inherit; cursor: pointer; align-items: center; }
 .mrow:first-child { border-top: 0; }
@@ -496,23 +498,23 @@ async function cloudPull() {
 addEventListener("online", () => { if (CLOUD && store) { setSync("Reconectado, enviando…"); cloudPush(); } });
 addEventListener("offline", () => { if (CLOUD && store) setSync("Sem conexão: tudo fica salvo neste aparelho"); });
 function findLegacy() { let k1 = null, k2 = false; try { const o = JSON.parse(localStorage.getItem(KEY1)); if (o && Array.isArray(o.tx) && o.tx.length) k1 = o; } catch (_) {} try { k2 = !!localStorage.getItem(KEY2); } catch (_) {} return { k1, k2, found: !!k1 || k2 }; }
-function openApp() { ym = today().slice(0, 7); tab = "resumo"; afterOpen(); mode = hasPin() ? "pin" : "app"; startIdle(); render(); }
+function openApp() { ym = today().slice(0, 7); tab = "resumo"; afterOpen(); mode = hasPin() ? "pin" : assinBlocked() ? "paywall" : "app"; startIdle(); render(); }
 async function enterApp() {
   mode = "boot"; render();
   const cache = readCache(user.id);
   let remote = null;
   try { const { data, error } = await sb.from("dados").select("conteudo,versao").eq("user_id", user.id).maybeSingle(); if (error) throw error; remote = data; }
   catch (_) {
-    if (cache) { store = cache.store; norm(); remoteVer = null; offlineMode = true; setSync("Sem conexão: salvo neste aparelho"); return openApp(); }
+    if (cache) { store = cache.store; norm(); remoteVer = null; offlineMode = true; setSync("Sem conexão: salvo neste aparelho"); assinFromCache(user.id); return openApp(); }
     authView = "login"; authMsg = "Não consegui carregar seus dados. Confira a internet e tente de novo."; mode = "auth"; return render();
   }
   if (remote) {
     store = remote.conteudo; remoteVer = remote.versao; norm();
     if (cache && cache.pending) { store = mergeStores(store, cache.store); norm(); cloudSave(); } else setSync("Sincronizado");
-    return openApp();
+    await assinLoad(); return openApp();
   }
   if (findLegacy().found) { mode = "migrate"; return render(); }
-  store = emptyStore(); norm(); remoteVer = null; await cloudPush(); openApp();
+  store = emptyStore(); norm(); remoteVer = null; await cloudPush(); await assinLoad(); openApp();
 }
 async function cloudBoot() {
   mode = "boot"; render();
@@ -521,10 +523,11 @@ async function cloudBoot() {
   catch (_) {
     let id = null; try { id = localStorage.getItem(LASTUID); } catch (__) {}
     const c = id && readCache(id);
-    if (c) { user = { id, email: c.email }; store = c.store; norm(); offlineMode = true; setSync("Sem conexão: salvo neste aparelho"); return openApp(); }
+    if (c) { user = { id, email: c.email }; store = c.store; norm(); offlineMode = true; setSync("Sem conexão: salvo neste aparelho"); assinFromCache(id); return openApp(); }
     authMsg = "Sem conexão. Entre pela primeira vez com a internet ligada."; mode = "auth"; return render();
   }
   sb.auth.onAuthStateChange((ev) => { if (ev === "PASSWORD_RECOVERY") { recovery = true; mode = "auth"; authView = "newpw"; render(); } });
+  condLoad();
   const { data } = await sb.auth.getSession();
   if (recovery && data.session) { user = data.session.user; mode = "auth"; authView = "newpw"; return render(); }
   if (data.session) { user = data.session.user; try { history.replaceState(null, "", location.pathname); } catch (_) {} return enterApp(); }
@@ -539,7 +542,7 @@ function pinFail() { try { return JSON.parse(localStorage.getItem(PINFAIL)) || {
 function authView_() {
   const logo = `<div class="logo">${LOGO}</div>`, msg = `<div class="err" id="gerr">${esc(authMsg)}</div>`;
   const em = `<label>E-mail<input id="a-email" type="email" autocomplete="email" autocapitalize="off" spellcheck="false" inputmode="email"></label>`;
-  if (authView === "signup") return `<div class="gate">${logo}<div><h1>Criar conta</h1><p>Seus dados ficam guardados na nuvem, ligados ao seu e-mail, e você acessa de qualquer aparelho.</p></div>
+  if (authView === "signup") return `<div class="gate">${logo}<div><h1>Criar conta</h1><p>Seus dados ficam guardados na nuvem, ligados ao seu e-mail, e você acessa de qualquer aparelho.</p>${condLine()}</div>
     <form id="authSignup" class="more" novalidate>${em}${pwField("a-pw", "Senha (mínimo 8 caracteres)", "new-password")}${pwField("a-pw2", "Repita a senha", "new-password")}${msg}<button class="save" type="submit" id="gbtn">Criar conta</button></form>
     <div><button class="link" data-auth="login">Já tenho conta</button></div></div>`;
   if (authView === "forgot") return `<div class="gate">${logo}<div><h1>Recuperar senha</h1><p>Digite o e-mail da sua conta. Enviaremos um link para criar uma senha nova.</p></div>
@@ -640,7 +643,7 @@ async function cloudSubmit(id) {
     const f = pinFail(), now = Date.now(); if (f.until > now) return setE("Aguarde " + Math.ceil((f.until - now) / 1000) + " segundos."), true;
     let rec = null; try { rec = JSON.parse(localStorage.getItem(PINK)); } catch (_) {}
     const ok = rec && (await pinHash(val("p-pin"), rec.salt)) === rec.hash;
-    if (ok) { try { localStorage.setItem(PINFAIL, JSON.stringify({ n: 0, until: 0 })); } catch (_) {} mode = "app"; startIdle(); render(); }
+    if (ok) { try { localStorage.setItem(PINFAIL, JSON.stringify({ n: 0, until: 0 })); } catch (_) {} mode = assinBlocked() ? "paywall" : "app"; startIdle(); render(); }
     else { const n = f.n + 1; try { localStorage.setItem(PINFAIL, JSON.stringify({ n, until: n >= 3 ? Date.now() + Math.min(60, (n - 2) * 5) * 1000 : 0 })); } catch (_) {} setE("PIN incorreto."); const i = $("p-pin"); if (i) { i.value = ""; i.focus(); } }
     return true;
   }
@@ -1141,6 +1144,112 @@ function accountsCard() {
     ${cxTotal() ? `<div class="acc total"><div class="muted">Guardado em caixinhas (já fora do saldo das contas)</div><div class="num" style="font-weight:600">${brl(cxTotal())}</div></div>` : ""}
     ${rows.length > 1 ? `<div class="acc total"><div class="muted">Total em todas as contas</div><div class="num" style="font-weight:600">${total < 0 ? "−" : ""}${brl(Math.abs(total))}</div></div>` : ""}</section>`;
 }
+/* ---------- assinatura (cobrança mensal) ---------- */
+let assin = null, assinAt = 0, cond = null, admList = null, admMsg = "";
+const money = c => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const ASSINK = id => "lf.assin." + id;
+const assinBlocked = () => !!assin && assin.situacao === "bloqueado";
+function assinFromCache(uid) {
+  try { const c = JSON.parse(localStorage.getItem(ASSINK(uid))); if (c && c.assin) { assin = c.assin; if (assin.bloqueia_em && assin.situacao !== "isento" && today() > assin.bloqueia_em) assin = { ...assin, situacao: "bloqueado" }; } } catch (_) {}
+}
+async function assinLoad() {
+  if (!CLOUD || !sb || !user) return;
+  try {
+    const r = await Promise.race([sb.rpc("minha_assinatura"), new Promise((_, no) => setTimeout(() => no(new Error("timeout")), 5000))]);
+    if (r.error) throw r.error;
+    assin = r.data; assinAt = Date.now(); try { localStorage.setItem(ASSINK(user.id), JSON.stringify({ assin, at: assinAt })); } catch (_) {}
+  } catch (e) {
+    if (/PGRST202|schema cache|could not find the function/i.test((e && (e.message || e.code)) || "")) { assin = null; return; }
+    assinFromCache(user.id);
+  }
+}
+async function assinRefresh() {
+  if (!CLOUD || !user || Date.now() - assinAt < 10 * 60 * 1000) return;
+  const was = assinBlocked(); await assinLoad();
+  if (mode === "app" && assinBlocked()) { mode = "paywall"; render(); }
+  else if (mode === "paywall" && !assinBlocked()) { mode = "app"; render(); }
+  else if (was !== assinBlocked()) render();
+}
+function payBlock() {
+  const a = assin; if (!a) return "";
+  const zap = a.whatsapp ? `https://wa.me/${a.whatsapp}?text=${encodeURIComponent("Olá! Segue o comprovante da mensalidade do Lança Fácil. Conta: " + (user ? user.email || "" : ""))}` : "";
+  return `<div class="muted">Mensalidade: <b>${money(a.valor_centavos)}</b> por mês.${a.mensagem ? " " + esc(a.mensagem) : ""}</div>
+    ${a.pix_chave ? `<div class="muted">Pague por Pix para esta chave:</div><div class="pixbox num">${esc(a.pix_chave)}</div><button class="ghost" data-x="copypix">Copiar chave Pix</button>` : `<div class="muted">A chave Pix ainda não foi cadastrada. Fale com o administrador para pagar.</div>`}
+    ${zap ? `<a class="linkbtn" href="${zap}" target="_blank" rel="noopener">Enviar comprovante pelo WhatsApp</a>` : ""}
+    <div class="muted">Depois do pagamento, o administrador libera a conta. Toque em “Já paguei, verificar” para atualizar.</div>`;
+}
+function condLine() {
+  if (!cond || !cond.valor_centavos) return "";
+  return `<p class="muted">${cond.teste_dias > 0 ? `Teste grátis por ${cond.teste_dias} dias. Depois, ` : ""}${money(cond.valor_centavos)} por mês.</p>`;
+}
+async function condLoad() { try { const r = await sb.rpc("condicoes"); if (!r.error && r.data) { cond = r.data; if (mode === "auth") render(); } } catch (_) {} }
+function assinBanner() {
+  const a = assin; if (!a || a.situacao === "isento") return "";
+  const n = a.dias, plural = d => `${d} dia${d === 1 ? "" : "s"}`, bad = a.situacao === "carencia";
+  let txt = "";
+  if (a.situacao === "teste" && n <= 7) txt = n <= 0 ? "Seu teste grátis termina hoje." : `Teste grátis: faltam ${plural(n)}. Depois, ${money(a.valor_centavos)} por mês.`;
+  else if (a.situacao === "ativo" && n <= 5) txt = n <= 0 ? "Sua mensalidade vence hoje." : `Sua mensalidade vence em ${plural(n)} (${fmtDate(a.vence_em)}).`;
+  else if (bad) txt = `Mensalidade vencida em ${fmtDate(a.vence_em)}. O app será bloqueado em ${fmtDate(a.bloqueia_em)}.`;
+  return txt ? `<div class="banner" style="${bad ? "background:var(--out-soft);color:var(--out)" : ""}"><span>${esc(txt)}</span><button data-x="plan">Como pagar</button></div>` : "";
+}
+function paywallView() {
+  const a = assin || {}, trial = a.status === "teste";
+  return `<div class="gate"><div class="logo">${LOGO}</div><div><h1>${trial ? "Seu teste grátis terminou" : "Mensalidade em aberto"}</h1><p>O app está pausado para novos lançamentos até a mensalidade ser paga. Seus dados continuam guardados e você pode baixá-los quando quiser.</p></div>
+    <section class="card more"><h2>Como pagar</h2>${payBlock()}<div class="err" id="gerr">${esc(authMsg)}</div><button class="save" data-x="chk">Já paguei, verificar</button></section>
+    <section class="card more"><h2>Seus dados</h2><div class="muted">Você pode baixar tudo mesmo sem assinatura em dia.</div><button class="ghost" data-x="exp:json">Baixar tudo (JSON)</button><button class="ghost" data-x="exp:csv">Baixar lançamentos (CSV)</button></section>
+    <button class="ghost" data-act="signout">Sair da conta</button></div>`;
+}
+function planOpen() {
+  const a = assin; if (!a) return;
+  $("modal").innerHTML = `<div class="scrim" id="scrim"><div class="sheet"><h2>Mensalidade</h2>${assinStatusLine()}${payBlock()}<button class="ghost" id="cancel">Fechar</button></div></div>`;
+  $("cancel").onclick = () => { $("modal").innerHTML = ""; };
+  $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
+}
+function assinStatusLine() {
+  const a = assin; if (!a) return "";
+  const t = { isento: "Sua conta é isenta de mensalidade.", teste: `Teste grátis até ${fmtDate(a.vence_em)} (${a.dias} dia${a.dias === 1 ? "" : "s"}).`, ativo: `Mensalidade paga até ${fmtDate(a.vence_em)}.`, carencia: `Mensalidade vencida em ${fmtDate(a.vence_em)}. Bloqueio em ${fmtDate(a.bloqueia_em)}.`, bloqueado: "Acesso pausado: mensalidade em aberto." }[a.situacao] || "";
+  return `<div class="muted"><b>${esc(t)}</b></div>`;
+}
+function assinCard() {
+  const a = assin; if (!a) return "";
+  return `<section class="card more"><h2>Minha assinatura</h2>${assinStatusLine()}${a.situacao === "isento" ? "" : payBlock()}${a.admin ? `<div class="muted">Você é o administrador: veja os clientes em Mais, aba Clientes.</div>` : ""}</section>`;
+}
+async function admLoad() {
+  if (!sb) return; admMsg = "";
+  try { const r = await sb.rpc("admin_listar"); if (r.error) throw r.error; admList = r.data || []; } catch (e) { admMsg = "Não consegui carregar os clientes: " + ((e && e.message) || ""); }
+  if (mode === "app") render();
+}
+async function admCall(fn, args, ok) {
+  try { const r = await sb.rpc(fn, args); if (r.error) throw r.error; admMsg = ok; } catch (e) { admMsg = "Erro: " + ((e && e.message) || "tente de novo"); }
+  armed = null; await admLoad();
+}
+function viewAdmin() {
+  const a = assin || {}, L = admList;
+  const sit = x => ({ teste: `teste até ${fmtDate(x.vence_em)}`, ativo: `pago até ${fmtDate(x.vence_em)}`, carencia: `vencido em ${fmtDate(x.vence_em)} (carência)`, bloqueado: x.status === "bloqueado" ? "bloqueado por você" : `bloqueado, venceu em ${fmtDate(x.vence_em)}`, isento: "isento" }[x.situacao] || x.situacao);
+  const cnt = k => L ? L.filter(x => x.situacao === k).length : 0;
+  const pagantes = L ? L.filter(x => x.status === "ativo" && !x.admin) : [];
+  const row = x => {
+    const id = x.user_id, me = x.admin, blk = x.situacao === "bloqueado" || x.status === "bloqueado";
+    const b = (k, l, extra) => `<button class="ghost" data-x="${k}:${id}" style="padding:4px 10px;font-size:13px${extra || ""}">${l}</button>`;
+    return `<div class="item"><div><div class="d">${esc(x.email || "(sem e-mail)")}${me ? ` <span class="tag">admin</span>` : ""}</div><div class="m">${esc(sit(x))}${x.ultimo_acesso ? " · último acesso " + fmtDate(String(x.ultimo_acesso).slice(0, 10)) : ""}${x.obs ? " · " + esc(x.obs) : ""}</div></div>
+      <div class="a"></div>
+      ${me ? "" : `<div class="acts" style="flex-wrap:wrap">${b("admpay", "Registrar pagamento (+1 mês)")}${b("admtest", "+7 dias de teste")}${blk ? b("admnorm", "Desbloquear") : (armed === "blk:" + id ? b("admblk", "Toque para confirmar", ";color:var(--out);border-color:var(--out)") : b("admblk", "Bloquear"))}${x.status === "isento" ? b("admnorm", "Voltar a cobrar") : b("admfree", "Isentar")}</div>`}</div>`;
+  };
+  return `<section class="card"><h2>Clientes</h2>
+    ${L ? `<div class="muted">${L.length} conta${L.length === 1 ? "" : "s"}: ${pagantes.length} pagando · ${cnt("teste")} em teste · ${cnt("carencia")} em carência · ${cnt("bloqueado")} bloqueada${cnt("bloqueado") === 1 ? "" : "s"} · ${cnt("isento")} isenta${cnt("isento") === 1 ? "" : "s"}.<br>Receita mensal dos que estão pagando: <b class="num">${money(pagantes.length * (a.valor_centavos || 0))}</b></div>` : `<div class="muted">Carregando…</div>`}
+    ${admMsg ? `<div class="info">${esc(admMsg)}</div>` : ""}
+    ${L && L.length ? `<div class="list">${L.map(row).join("")}</div>` : L ? `<div class="empty">Nenhum cliente ainda.</div>` : ""}
+    <button class="ghost" data-x="admreload">Atualizar lista</button>
+    <div class="muted">Registrar pagamento soma um mês ao prazo. Quem paga dentro da carência mantém a data de vencimento original. Ao bloquear, o cliente continua podendo baixar os próprios dados.</div></section>
+  <section class="card more"><h2>Valor e pagamento</h2>
+    <form id="admCfg" class="more" novalidate>
+      <label>Mensalidade (R$)<input id="ac-val" inputmode="decimal" value="${a.valor_centavos != null ? (a.valor_centavos / 100).toFixed(2).replace(".", ",") : ""}"></label>
+      <div class="two"><label>Dias de teste (novos)<input id="ac-teste" inputmode="numeric" value="${a.teste_dias != null ? a.teste_dias : 14}"></label><label>Dias de carência<input id="ac-car" inputmode="numeric" value="${a.carencia_dias != null ? a.carencia_dias : 5}"></label></div>
+      <label>Chave Pix para receber<input id="ac-pix" autocomplete="off" value="${esc(a.pix_chave || "")}"></label>
+      <label>WhatsApp para comprovantes (com DDD)<input id="ac-zap" inputmode="tel" autocomplete="off" value="${esc(a.whatsapp || "")}"></label>
+      <label>Recado na tela de pagamento (opcional)<input id="ac-msg" autocomplete="off" maxlength="300" value="${esc(a.mensagem || "")}"></label>
+      <div class="err" id="ac-err"></div><button class="save" type="submit">Salvar</button></form></section>`;
+}
 /* ---------- contas em aberto e lançamentos na tela inicial ---------- */
 let homeF = "all";
 const dayDiff = (a, b) => { const p = x => x.split("-").map(Number); const A = p(a), B = p(b); return Math.round((Date.UTC(A[0], A[1] - 1, A[2]) - Date.UTC(B[0], B[1] - 1, B[2])) / 864e5); };
@@ -1355,7 +1464,7 @@ function legacyCard() {
     <form id="legacyMerge" class="more" novalidate>${lg.k2 ? pwField("m-pw", "Senha que você usava antes neste aparelho", "current-password") : ""}<div class="err" id="gerr">${esc(flash)}</div><button class="save" type="submit" id="gbtn">Trazer para a minha conta</button></form></section>`;
 }
 function viewAjustes() {
-  return `${installCard()}${legacyCard()}${lgpdCard()}${CLOUD ? cloudSecurity() : `<section class="card more"><h2>Segurança</h2>
+  return `${assinCard()}${installCard()}${legacyCard()}${lgpdCard()}${CLOUD ? cloudSecurity() : `<section class="card more"><h2>Segurança</h2>
       ${key ? `<div class="muted">O app bloqueia sozinho depois de 5 minutos sem uso, ou 1 minuto depois de você sair dele.</div>
       <button class="ghost" data-act="lock">Bloquear agora</button>
       <form id="chgpw" class="more" novalidate>
@@ -1393,6 +1502,7 @@ function render() {
   if (mode === "boot") { app.innerHTML = `<div class="gate"><div class="logo">${LOGO}</div><p>Carregando…</p></div>`; return; }
   if (mode === "auth") { app.innerHTML = authView_(); setTimeout(() => $("a-email") ? $("a-email").focus() : $("a-pw") && $("a-pw").focus(), 50); return; }
   if (mode === "migrate") { app.innerHTML = migrateView(); return; }
+  if (mode === "paywall") { app.innerHTML = paywallView(); return; }
   if (mode === "pin") { app.innerHTML = pinView(); setTimeout(() => $("p-pin") && $("p-pin").focus(), 50); return; }
   if (mode === "lock") { app.innerHTML = lockView(); setTimeout(() => $("u-pw") && $("u-pw").focus(), 50); return; }
   if (mode !== "app") { app.innerHTML = ""; return; }
@@ -1400,10 +1510,11 @@ function render() {
   const rate = c.inc > 0 ? c.bal / c.inc : null;
   const fixedShare = c.inc > 0 ? c.fixed / c.inc : null;
   const tabs = [["resumo", "Resumo"], ["simular", "Simular"], ["metas", "Metas"], ["lanc", "Lançar"], ["mais", "Mais"]];
-  const subs = [["dicas", "Dicas"], ["plano", "Plano"], ["ajustes", "Ajustes"]];
-  const moreBody = sub === "dicas" ? viewDicas(c, prev) : sub === "plano" ? viewPlano(c) : viewAjustes();
-  const body = tab === "resumo" ? viewResumo(c, prev, rate) : tab === "simular" ? viewSimular() : tab === "metas" ? viewMetas() : tab === "lanc" ? viewLanc(c) : `<div class="tabs sub" style="grid-template-columns:repeat(3,1fr)">${subs.map(t => `<button data-sub="${t[0]}" aria-selected="${sub === t[0]}">${t[1]}</button>`).join("")}</div>${moreBody}`;
+  const subs = [["dicas", "Dicas"], ["plano", "Plano"], ["ajustes", "Ajustes"]]; if (assin && assin.admin) subs.push(["admin", "Clientes"]);
+  const moreBody = sub === "dicas" ? viewDicas(c, prev) : sub === "plano" ? viewPlano(c) : sub === "admin" && assin && assin.admin ? viewAdmin() : viewAjustes();
+  const body = tab === "resumo" ? viewResumo(c, prev, rate) : tab === "simular" ? viewSimular() : tab === "metas" ? viewMetas() : tab === "lanc" ? viewLanc(c) : `<div class="tabs sub" style="grid-template-columns:repeat(${subs.length},1fr)">${subs.map(t => `<button data-sub="${t[0]}" aria-selected="${sub === t[0]}">${t[1]}</button>`).join("")}</div>${moreBody}`;
   app.innerHTML = `${topbar()}
+    ${assinBanner()}
     ${!store.example && store.tx.length && Date.now() - store.lastBackup > 7 * 864e5 ? `<div class="banner"><span>${store.lastBackup ? "Faz mais de 7 dias do último backup." : "Você ainda não fez backup dos seus dados."}</span><button id="bkNow">Baixar agora</button></div>` : ""}
     ${store.example ? `<div class="banner"><span>Estes são dados de exemplo. Apague para começar com os seus.</span><button id="clearEx">Apagar exemplos</button></div>` : ""}
     <div class="balance"><div class="in">
@@ -1931,6 +2042,7 @@ document.addEventListener("visibilitychange", () => {
   else if (mode === "app" && canLock() && hiddenAt && Date.now() - hiddenAt > 60000) lock();
   else if (mode === "app" && applyRecurring()) { save(); render(); }
   if (!document.hidden && CLOUD && (mode === "app" || mode === "pin")) cloudPull();
+  if (!document.hidden && CLOUD && (mode === "app" || mode === "paywall")) assinRefresh();
 });
 function failInfo() { try { return JSON.parse(localStorage.getItem(FAILK)) || { n: 0, until: 0 }; } catch (e) { return { n: 0, until: 0 }; } }
 function setFail(o) { try { localStorage.setItem(FAILK, JSON.stringify(o)); } catch (e) {} }
@@ -2264,6 +2376,15 @@ function xClick(t) {
   const [k, a, b] = x.split(":");
   if (k === "hide") { HIDE = !HIDE; try { localStorage.setItem("lf.hide", HIDE ? "1" : "0"); } catch (_) {} render(); return true; }
   if (k === "vmic") { vqStart(); return true; }
+  if (k === "plan") { planOpen(); return true; }
+  if (k === "copypix") { const c = assin && assin.pix_chave; if (c && navigator.clipboard) navigator.clipboard.writeText(c).then(() => { t.textContent = "Chave copiada"; }, () => {}); return true; }
+  if (k === "chk") { t.disabled = true; t.textContent = "Verificando…"; assinAt = 0; assinLoad().then(() => { if (assinBlocked()) { authMsg = "Ainda não consta o pagamento. Se já pagou, envie o comprovante e aguarde a liberação."; mode = "paywall"; } else { authMsg = ""; mode = "app"; startIdle(); } render(); }); return true; }
+  if (k === "admreload") { admLoad(); return true; }
+  if (k === "admpay") { admCall("admin_registrar_pagamento", { p_user: a, p_meses: 1 }, "Pagamento registrado: +1 mês."); return true; }
+  if (k === "admtest") { admCall("admin_estender_teste", { p_user: a, p_dias: 7 }, "Teste estendido em 7 dias."); return true; }
+  if (k === "admfree") { admCall("admin_definir_status", { p_user: a, p_acao: "isento", p_obs: null }, "Conta isenta de mensalidade."); return true; }
+  if (k === "admnorm") { admCall("admin_definir_status", { p_user: a, p_acao: "normal", p_obs: null }, "Conta voltou a ser cobrada normalmente."); return true; }
+  if (k === "admblk") { if (armed === "blk:" + a) admCall("admin_definir_status", { p_user: a, p_acao: "bloqueado", p_obs: "bloqueado pelo administrador" }, "Conta bloqueada."); else { armed = "blk:" + a; render(); } return true; }
   if (k === "doc") { docPick(); return true; }
   if (k === "msg") { msgOpen(); return true; }
   if (k === "baixa") { openBaixa(a); return true; }
@@ -2292,10 +2413,21 @@ function xClick(t) {
   if (k === "bio") {
     (async () => { try { if (a === "on") { await bioRegister(); flash = "Entrada por digital ativada."; } else { try { localStorage.removeItem("lf.bio"); } catch (_) {} flash = "Entrada por digital desativada."; } } catch (_) { flash = "Não consegui ativar a digital. Confira se ela está configurada no celular."; } render(); })(); return true;
   }
-  if (k === "bioin") { bioCheck().then(() => { mode = "app"; startIdle(); render(); }).catch(() => { const e = $("gerr"); if (e) e.textContent = "Digital não reconhecida. Use o PIN."; }); return true; }
+  if (k === "bioin") { bioCheck().then(() => { mode = assinBlocked() ? "paywall" : "app"; startIdle(); render(); }).catch(() => { const e = $("gerr"); if (e) e.textContent = "Digital não reconhecida. Use o PIN."; }); return true; }
   return false;
 }
 async function xSubmit(id) {
+  if (id === "admCfg") {
+    const er = $("ac-err"), v = parseMoney($("ac-val").value), te = parseInt($("ac-teste").value, 10), ca = parseInt($("ac-car").value, 10);
+    if (!(v >= 100)) { er.textContent = "Informe o valor da mensalidade (mínimo R$ 1,00)."; return true; }
+    if (!(te >= 0 && te <= 365) || !(ca >= 0 && ca <= 60)) { er.textContent = "Dias de teste: 0 a 365. Carência: 0 a 60."; return true; }
+    const zap = $("ac-zap").value.replace(/\D/g, "");
+    if (zap && zap.length < 10) { er.textContent = "WhatsApp: informe com DDD."; return true; }
+    er.textContent = "Salvando…";
+    try { const r = await sb.rpc("admin_config", { p_valor_centavos: v, p_teste_dias: te, p_carencia_dias: ca, p_pix: $("ac-pix").value.trim(), p_whatsapp: zap, p_mensagem: $("ac-msg").value.trim() }); if (r.error) throw r.error; assinAt = 0; await assinLoad(); admMsg = "Valores salvos."; render(); }
+    catch (x) { er.textContent = "Não salvou: " + ((x && x.message) || "tente de novo"); }
+    return true;
+  }
   if (id === "vVal") { const c = parseMoney($("v-val").value); if (c > 0) { vq.p.cents = c; vqRender(); } return true; }
   return false;
 }
@@ -2309,7 +2441,7 @@ document.addEventListener("click", e => {
   if (cardClick(t)) return;
   if (t.dataset.show) { const i = $(t.dataset.show); const show = i.type === "password"; i.type = show ? "text" : "password"; t.textContent = show ? "Ocultar" : "Mostrar"; }
   else if (t.dataset.act === "lock") lock();
-  else if (t.dataset.sub) { sub = t.dataset.sub; flash = ""; render(); }
+  else if (t.dataset.sub) { sub = t.dataset.sub; flash = ""; render(); if (sub === "admin") admLoad(); }
   else if (t.dataset.tab) { tab = t.dataset.tab; flash = ""; render(); }
   else if (t.dataset.m) { ym = shift(ym, Number(t.dataset.m)); armed = null; render(); }
   else if (t.dataset.del) {
