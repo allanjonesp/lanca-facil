@@ -43,7 +43,7 @@ revoke all on public.assinatura_config, public.assinaturas, public.admins from a
 
 -- ---------- regras de cálculo ----------
 create or replace function public.hoje_br() returns date
-language sql stable as $$ select (now() at time zone 'America/Fortaleza')::date $$;
+language sql stable set search_path = pg_catalog as $$ select (now() at time zone 'America/Fortaleza')::date $$;
 
 create or replace function public.eh_admin(uid uuid) returns boolean
 language sql stable security definer set search_path = public as $$
