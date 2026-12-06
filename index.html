@@ -105,6 +105,17 @@ section.card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .1
 .tag.cc { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .tag { display: inline-block; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line); font-size: 11px; margin-left: 4px; }
 .empty { color: var(--muted); padding: 8px 0; }
+section.card.attn { border-color: var(--out); box-shadow: 0 0 0 1px var(--out-soft), 0 6px 22px var(--out-soft); }
+.osec { font-size: 12px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); margin-top: 4px; display: flex; justify-content: space-between; gap: 8px; }
+.osec.late { color: var(--out); font-weight: 600; }
+.fchips { display: flex; gap: 6px; flex-wrap: wrap; }
+.fchip { border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 999px; padding: 4px 12px; font-size: 13px; cursor: pointer; font-family: inherit; }
+.fchip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.mrow { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; width: 100%; text-align: left; background: transparent; border: 0; border-top: 1px solid var(--line); padding: 10px 0; color: inherit; font: inherit; cursor: pointer; align-items: center; }
+.mrow:first-child { border-top: 0; }
+.mrow .d { font-weight: 500; overflow-wrap: anywhere; }
+.mrow .m { color: var(--muted); font-size: 12.5px; }
+.mrow .a { font-weight: 600; font-size: 14px; text-align: right; }
 
 .bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px max(16px, env(safe-area-inset-left, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)); background: linear-gradient(transparent, var(--bg) 45%); pointer-events: none; z-index: 5; }
 .bottom .inner { max-width: 480px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; pointer-events: auto; }
@@ -1031,8 +1042,6 @@ function buildAlerts(c) {
   if (debt) a.push(["", `Dívidas e parcelas somam ${brl(debt)}. Se houver rotativo do cartão ou cheque especial, quitar vem antes de poupar.`]);
   const subs = c.tx.filter(t => t.type === "out" && t.cat === "Assinaturas");
   if (subs.length >= 3) a.push(["", `${subs.length} lançamentos em Assinaturas. Vale conferir se há serviços esquecidos ou repetidos.`]);
-  const overdue = store.tx.filter(t => t.planned && t.type === "out" && t.date < today());
-  if (overdue.length) a.unshift(["bad", `${overdue.length} conta${overdue.length > 1 ? "s" : ""} prevista${overdue.length > 1 ? "s" : ""} vencida${overdue.length > 1 ? "s" : ""}, somando ${brl(sum(overdue, t => t.cents))}. Veja na aba Lançar.`]);
   const srcs = new Set(c.tx.filter(t => t.type === "in").map(t => (t.desc || t.cat).toLowerCase()));
   if (c.inc > 0 && srcs.size === 1) a.push(["", "Toda a renda vem de uma única fonte. Uma segunda fonte, ou uma reserva maior, reduz o risco."]);
   if (c.out > 0 && !(store.reserve > 0)) a.push(["", "Reserva de emergência não informada. Veja a aba Dicas."]);
@@ -1121,6 +1130,44 @@ function accountsCard() {
     ${cxTotal() ? `<div class="acc total"><div class="muted">Guardado em caixinhas (já fora do saldo das contas)</div><div class="num" style="font-weight:600">${brl(cxTotal())}</div></div>` : ""}
     ${rows.length > 1 ? `<div class="acc total"><div class="muted">Total em todas as contas</div><div class="num" style="font-weight:600">${total < 0 ? "−" : ""}${brl(Math.abs(total))}</div></div>` : ""}</section>`;
 }
+/* ---------- contas em aberto e lançamentos na tela inicial ---------- */
+let homeF = "all";
+const dayDiff = (a, b) => { const p = x => x.split("-").map(Number); const A = p(a), B = p(b); return Math.round((Date.UTC(A[0], A[1] - 1, A[2]) - Date.UTC(B[0], B[1] - 1, B[2])) / 864e5); };
+const monthTag = d => MES3[Number(d.slice(5, 7)) - 1] + "/" + d.slice(0, 4);
+function openItems(days) {
+  const td = today(), lim = addDaysIso(td, days == null ? 14 : days), out = [];
+  for (const t of store.tx) { if (!t.planned || t.card || t.date > lim) continue; out.push({ kind: "tx", id: t.id, type: t.type, date: t.date, cents: t.cents, title: t.desc || t.cat, sub: t.cat }); }
+  for (const i of invoices()) { if (i.paid || i.due > lim) continue; out.push({ kind: "fat", id: i.card.id + "|" + i.inv, type: "out", date: i.due, cents: i.total, title: "Fatura " + i.card.name + " · " + invLabel(i.inv), sub: i.close > td ? "ainda aberta, fecha " + fmtDate(i.close) : "fechada" }); }
+  return out.sort((a, b) => a.date.localeCompare(b.date) || b.cents - a.cents);
+}
+function openCard() {
+  const items = openItems(14); if (!items.length) return "";
+  const td = today(), cur = td.slice(0, 7), late = items.filter(x => x.date < td), now = items.filter(x => x.date === td), soon = items.filter(x => x.date > td);
+  const tot = (a, ty) => sum(a.filter(x => x.type === ty), x => x.cents);
+  const old = late.filter(x => x.date.slice(0, 7) < cur);
+  const row = x => {
+    const d = dayDiff(td, x.date), isLate = x.date < td, prevM = x.date.slice(0, 7) < cur;
+    const when = isLate ? `venceu ${fmtDate(x.date)}, há ${d} dia${d > 1 ? "s" : ""}` : x.date === td ? "vence hoje" : `vence ${fmtDate(x.date)}, em ${-d} dia${-d > 1 ? "s" : ""}`;
+    const act = x.kind === "fat" ? `<button class="ghost" data-bpay="${esc(x.id)}" style="padding:4px 10px;font-size:13px">Pagar fatura</button>` : `<button class="ghost" data-baixa="${x.id}" style="padding:4px 10px;font-size:13px">${x.type === "in" ? "Dar baixa (recebi)" : "Dar baixa (paguei)"}</button>`;
+    return `<div class="item"><div><div class="d">${esc(x.title)}</div><div class="m">${when} · ${esc(x.sub)}${prevM ? `<span class="tag" style="color:var(--out);border-color:var(--out)">de ${monthTag(x.date)}</span>` : ""}</div></div>
+      <div class="a num ${x.type === "in" ? "pos" : "neg"}">${x.type === "in" ? "+" : "−"}${brl(x.cents)}</div><div class="acts">${act}</div></div>`;
+  };
+  const sec = (title, a, cls) => a.length ? `<div class="osec ${cls || ""}"><span>${title} (${a.length})</span><span class="num">${tot(a, "out") ? "a pagar " + brl(tot(a, "out")) : ""}${tot(a, "out") && tot(a, "in") ? " · " : ""}${tot(a, "in") ? "a receber " + brl(tot(a, "in")) : ""}</span></div><div class="list">${a.map(row).join("")}</div>` : "";
+  const head = late.length ? `<div class="alert bad"><b>${late.length} em atraso${tot(late, "out") ? `, ${brl(tot(late, "out"))} a pagar` : ""}.</b>${old.length ? ` ${old.length} ${old.length > 1 ? "são" : "é"} de mês anterior: pague primeiro para não esquecer.` : ""}</div>` : "";
+  return `<section class="card ${late.length ? "attn" : ""}" id="openC"><h2>Contas em aberto</h2>${head}${sec("Em atraso", late, "late")}${sec("Vencem hoje", now)}${sec("Próximos 14 dias", soon)}
+    <div class="muted">Aparecem aqui as contas previstas e as faturas ainda não pagas, de qualquer mês. Ao dar baixa, saem da lista e entram no saldo.</div></section>`;
+}
+function miniList(c) {
+  const all = [...c.tx].sort((a, b) => b.date.localeCompare(a.date)), rows = all.filter(t => homeF === "all" || t.type === homeF), show = rows.slice(0, 6);
+  const chip = (k, l) => `<button class="fchip" data-hf="${k}" aria-pressed="${homeF === k}">${l}</button>`;
+  return `<section class="card"><h2>Lançamentos do mês</h2>
+    <div class="fchips">${chip("all", "Todos")}${chip("out", "Despesas")}${chip("in", "Receitas")}</div>
+    ${show.length ? `<div class="list">${show.map(t => `<button class="mrow" data-edit="${t.id}" aria-label="Editar lançamento"><div><div class="d">${esc(t.desc || t.cat)}</div><div class="m">${fmtDate(t.date).slice(0, 5)} · ${esc(t.cat)}${t.card && cardById(t.card) ? " · cartão" : ""}</div></div><div class="a num ${t.type === "in" ? "pos" : "neg"}">${t.type === "in" ? "+" : "−"}${brl(t.cents)}</div></button>`).join("")}</div>` : `<div class="empty">${all.length ? "Nada nesta seleção." : "Nada lançado neste mês."}</div>`}
+    ${rows.length > show.length ? `<button class="ghost" data-x="go:lanc">Ver todos (${rows.length})</button>` : ""}
+    <div class="muted">Toque em um lançamento para editar.</div></section>`;
+}
+function updBadge() { try { const n = openItems(0).length; if (n && navigator.setAppBadge) navigator.setAppBadge(n); else if (navigator.clearAppBadge) navigator.clearAppBadge(); } catch (_) {} }
+
 function viewResumo(c, prev, rate) {
   const alerts = buildAlerts(c);
   const top = Object.entries(c.byCat).sort((a, b) => b[1] - a[1]).slice(0, 3);
@@ -1136,9 +1183,10 @@ function viewResumo(c, prev, rate) {
     if (up && up[1] > 0) cmp += line(up, "Mais subiu:");
     if (down && down[1] < 0) cmp += line(down, "Mais caiu:");
   }
-  return `${alertCenter()}${alerts.length ? `<section class="card"><h2>Pontos de atenção</h2>${alerts.map(a => `<div class="alert ${a[0]}">${esc(a[1])}</div>`).join("")}</section>` : ""}
+  return `${openCard()}${alertCenter()}${alerts.length ? `<section class="card"><h2>Pontos de atenção</h2>${alerts.map(a => `<div class="alert ${a[0]}">${esc(a[1])}</div>`).join("")}</section>` : ""}
     ${accountsCard()}
     ${cardsCard()}
+    ${miniList(c)}
     ${budgetCard(c)}
     <section class="card"><h2>Maiores gastos</h2>
       ${top.length ? top.map(([k, v]) => `<div class="cat"><div class="row"><span>${esc(k)}</span><b class="num">${brl(v)}${c.inc > 0 ? ` · ${pct(v / c.inc)}` : ""}</b></div><div class="bar"><i style="width:${Math.max(4, v / maxTop * 100)}%"></i></div></div>`).join("") : `<div class="empty">Sem despesas neste mês.</div>`}
@@ -1309,6 +1357,7 @@ function render() {
     </div></div>
     <div class="tabs" role="tablist">${tabs.map(t => `<button role="tab" data-tab="${t[0]}" aria-selected="${tab === t[0]}">${t[1]}</button>`).join("")}</div>
     ${body}`;
+  updBadge();
   if (!store.prefs.onboarded && !onbShown && !$("modal").innerHTML) { onbShown = true; setTimeout(() => { if (mode === "app") onbOpen(1); }, 0); }
 }
 
@@ -1719,6 +1768,7 @@ function cardsPlano() {
 }
 function cardClick(t) {
   const d = t.dataset;
+  if (d.hf) { homeF = d.hf; render(); return true; }
   if (d.edit) { const x = store.tx.find(y => y.id === d.edit); if (x) openSheet(x.type, editPre(x), x.id); return true; }
   if (d.bexp) { expInv = expInv === d.bexp ? "" : d.bexp; render(); return true; }
   if (d.bpay) { openBill("pay", d.bpay); return true; }
@@ -1919,7 +1969,9 @@ function alertList() {
   const liquid = sum(accBalances(ym).filter(r => !isCard(r.a)), r => r.bal);
   const due3 = sum(store.tx.filter(t => t.planned && t.type === "out" && t.date <= addDaysIso(td, 3)), t => t.cents) + sum(dueSoon(3), i => i.total);
   if (due3 > 0 && due3 > liquid) crit.push({ key: "neg3:" + td, cls: "bad", text: `Risco de saldo negativo: as contas previstas até ${fmtDate(addDaysIso(td, 3))} somam ${brl(due3)} e o saldo disponível é ${liquid < 0 ? "−" : ""}${brl(Math.abs(liquid))}.`, acts: [["Ver contas", "go:lanc"], ["Resgatar da caixinha", "go:metas"]] });
-  dueSoon(3).forEach(i => crit.push({ key: "fat:" + i.card.id + ":" + i.inv + ":" + td, cls: i.due < td ? "bad" : "", text: i.due < td ? `A fatura do ${i.card.name} (${invLabel(i.inv)}) venceu em ${fmtDate(i.due)}: ${brl(i.total)}.` : `A fatura do ${i.card.name} (${invLabel(i.inv)}) vence ${i.due === td ? "hoje" : "em " + fmtDate(i.due)}: ${brl(i.total)}. Ela sai da conta ${accName(i.acc)}.`, acts: [["Ver faturas", "go:lanc"], ["Ok", "dis:fat:" + i.card.id + ":" + i.inv + ":" + td]] }));
+  const monthStart = td.slice(0, 7) + "-01", oldOpen = openItems(-1).filter(x => x.date < monthStart && x.type === "out");
+  if (oldOpen.length) { const o = oldOpen[0]; crit.push({ key: "old:" + td, cls: "bad", text: `Atenção: ${oldOpen.length} conta${oldOpen.length > 1 ? "s" : ""} de mês anterior ainda em aberto, somando ${brl(sum(oldOpen, x => x.cents))}. A mais antiga: ${o.title}, venceu em ${fmtDate(o.date)} (${brl(o.cents)}).`, acts: [[o.kind === "fat" ? "Pagar fatura" : "Dar baixa", (o.kind === "fat" ? "bpay:" : "baixa:") + o.id]] }); }
+  dueSoon(3).filter(i => i.due >= monthStart).forEach(i => crit.push({ key: "fat:" + i.card.id + ":" + i.inv + ":" + td, cls: i.due < td ? "bad" : "", text: i.due < td ? `A fatura do ${i.card.name} (${invLabel(i.inv)}) venceu em ${fmtDate(i.due)}: ${brl(i.total)}.` : `A fatura do ${i.card.name} (${invLabel(i.inv)}) vence ${i.due === td ? "hoje" : "em " + fmtDate(i.due)}: ${brl(i.total)}. Ela sai da conta ${accName(i.acc)}.`, acts: [["Ver faturas", "go:lanc"], ["Ok", "dis:fat:" + i.card.id + ":" + i.inv + ":" + td]] }));
   const subs = {}; store.tx.filter(t => t.type === "out" && t.cat === "Assinaturas" && t.date.startsWith(td.slice(0, 7)) && !t.ex).forEach(t => { (subs[normDesc(t.desc)] = subs[normDesc(t.desc)] || []).push(t); });
   Object.entries(subs).filter(([k, v]) => k && v.length > 1).forEach(([k, v]) => crit.push({ key: "dup:" + k + ":" + td.slice(0, 7), cls: "bad", text: `Assinatura possivelmente duplicada: "${v[0].desc}" aparece ${v.length} vezes neste mês (${brl(sum(v, t => t.cents))}).`, acts: [["Marcar para cancelar", "canc:" + k + "|" + v[0].desc], ["Ignorar", "dis:dup:" + k + ":" + td.slice(0, 7)]] }));
   (store.prefs.cancelar || []).forEach(c => crit.push({ key: "canc:" + c.id, cls: "", text: `Lembrete: cancelar a assinatura "${c.desc}".`, acts: [["Já cancelei", "cancdone:" + c.id]], fixed: true }));
@@ -2113,6 +2165,8 @@ function xClick(t) {
   if (k === "hide") { HIDE = !HIDE; try { localStorage.setItem("lf.hide", HIDE ? "1" : "0"); } catch (_) {} render(); return true; }
   if (k === "vmic") { vqStart(); return true; }
   if (k === "doc") { docPick(); return true; }
+  if (k === "baixa") { openBaixa(a); return true; }
+  if (k === "bpay") { openBill("pay", a); return true; }
   if (k === "vcancel") { clearInterval(vqT); vq = null; vqRender(); return true; }
   if (k === "vok") { vqCommit(); return true; }
   if (k === "vundo") { vqUndoDo(); return true; }
