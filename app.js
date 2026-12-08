@@ -1341,8 +1341,6 @@ function render() {
     <div class="balance"><div class="in">
       <div class="head"><div style="min-width:0"><div class="label">Saldo do mês</div><div class="big num ${c.bal < 0 ? "neg" : ""}">${c.bal < 0 ? "−" : ""}${brl(Math.abs(c.bal))}</div></div>${ring(rate)}</div>
       <div class="split"><div><div class="label">Receitas</div><div class="v num pos">${brl(c.inc)}</div></div><div><div class="label">Despesas</div><div class="v num neg">${brl(c.out)}</div></div></div>
-      <div class="stats"><div><div class="label">Taxa de poupança</div><div class="v num ${rate !== null && rate < 0 ? "neg" : ""}">${rate === null ? "—" : (rate < 0 ? "−" : "") + pct(Math.abs(rate))}</div></div>
-        <div><div class="label">Fixas / renda</div><div class="v num">${fixedShare === null ? "—" : pct(fixedShare)}</div></div></div>
       ${cardOutM ? `<div class="muted" style="margin-top:8px">Inclui <b class="num">${brl(cardOutM)}</b> de compras no cartão (fatura${cardInvs.length > 1 ? "s" : ""} de ${cardInvs.map(invLabel).join(", ")}).</div>` : ""}
       ${fc3()}
     </div></div>
