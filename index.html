@@ -187,9 +187,10 @@ textarea { font: inherit; width: 100%; min-height: 70px; background: var(--bg); 
 .st-open, .st-fut { color: var(--warn); } .st-late { color: var(--out); } .st-paid { color: var(--in); }
 .tag.st-open, .tag.st-fut { border-color: var(--warn); } .tag.st-paid { border-color: var(--in); }
 .item[class*="sb-"], .mrow[class*="sb-"] { border-left: 4px solid transparent; padding-left: 10px; }
-.sb-done { border-left-color: var(--in) !important; } .sb-paid { border-left-color: var(--in) !important; background: var(--in-soft); }
-.sb-open { border-left-color: var(--warn) !important; } .sb-fut { border-left-color: var(--warn) !important; border-left-style: dashed !important; }
-.sb-late { border-left-color: var(--out) !important; background: var(--out-soft, rgba(220,38,38,.07)); }
+.sb-done, .sb-paid { border-left-color: var(--in) !important; background: color-mix(in srgb, var(--in) 8%, transparent); }
+.sb-open, .sb-fut { border-left-color: var(--warn) !important; background: color-mix(in srgb, var(--warn) 9%, transparent); }
+.sb-fut { border-left-style: dashed !important; }
+.sb-late { border-left-color: var(--out) !important; background: color-mix(in srgb, var(--out) 9%, transparent); }
 .st-done { color: var(--in); }
 .tag.st-done { border-color: var(--in); } .tag.st-late { border-color: var(--out); }
 .chip.ok { background: var(--in-soft); color: var(--in); } .chip.att { background: var(--warn-soft); color: var(--warn); }
