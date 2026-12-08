@@ -1394,7 +1394,9 @@ function openSheet(type, pre = {}, editId = null) {
   const pr = (id, v) => { const el = $(id); if (el) el.setAttribute("aria-pressed", v); };
   const setPlan = (v, touch) => {
     planned = v; if (touch) planTouched = true; pr("b-plan", v); pr("b-done", !v);
-    const pi = $("planinfo"); if (pi) { pi.style.display = v ? "" : "none"; pi.textContent = isOut ? "Conta programada: não mexe no saldo até você dar baixa. No dia do vencimento ela aparece em Contas em aberto; toque em Dar baixa (paguei) e confirme o valor e a data." : "Receita programada: não entra no saldo até você dar baixa. No dia esperado ela aparece em Contas em aberto; toque em Dar baixa (recebi) quando o dinheiro cair."; }
+    const dt = $("f-date") ? $("f-date").value : "", late = !v && !!ed && !useCard && dt > today();
+    const pi = $("planinfo"); if (pi && late) { pi.style.display = ""; pi.textContent = isOut ? "Esta data é futura e a despesa está contando como já paga. Se ainda não pagou, toque em “Vou pagar (programar)” e salve: ela fica pendente e você dá baixa no dia." : "Esta data é futura e a receita está contando como já recebida. Se ainda não recebeu, toque em “Vou receber (programar)” e salve: ela fica pendente e você dá baixa quando cair."; return; }
+    if (pi) { pi.style.display = v ? "" : "none"; pi.textContent = isOut ? "Conta programada: não mexe no saldo até você dar baixa. No dia do vencimento ela aparece em Contas em aberto; toque em Dar baixa (paguei) e confirme o valor e a data." : "Receita programada: não entra no saldo até você dar baixa. No dia esperado ela aparece em Contas em aberto; toque em Dar baixa (recebi) quando o dinheiro cair."; }
   };
   const curCard = () => { const v = $("f-card").value; if (v === "__new") { const c = Number($("nc-close").value), d = Number($("nc-due").value); return (c >= 1 && c <= 31 && d >= 1 && d <= 31) ? { id: "__new", close: Math.floor(c), due: Math.floor(d) } : null; } return cardById(v) || null; };
   const refresh = () => {
@@ -1429,7 +1431,7 @@ function openSheet(type, pre = {}, editId = null) {
   $("f-acc").onchange = () => { accTouched = true; sh("newacc", $("f-acc").value === "__new"); if ($("f-acc").value === "__new") $("newacc").focus(); };
   $("b-plan").onclick = () => setPlan(true, true);
   $("b-done").onclick = () => setPlan(false, true);
-  const autoPlan = () => { if (!planTouched && !useCard && /^\d{4}-\d{2}-\d{2}$/.test($("f-date").value)) setPlan($("f-date").value > today(), false); };
+  const autoPlan = () => { if (!planTouched && !useCard && /^\d{4}-\d{2}-\d{2}$/.test($("f-date").value)) setPlan($("f-date").value > today(), false); else setPlan(planned, false); };
   $("f-date").addEventListener("input", autoPlan); $("f-date").addEventListener("change", autoPlan);
   if ($("b-rep")) $("b-rep").onclick = () => { repeat = !repeat; pr("b-rep", repeat); if (isOut && repeat) $("b-fix").click(); sh("repinfo", repeat && !useCard); };
   if ($("b-avg")) $("b-avg").onclick = () => { setPlan(true, true); sh("repinfo", false); };
@@ -2018,6 +2020,8 @@ function alertList() {
   const monthStart = td.slice(0, 7) + "-01", oldOpen = openItems(-1).filter(x => x.date < monthStart && x.type === "out");
   if (oldOpen.length) { const o = oldOpen[0]; crit.push({ key: "old:" + td, cls: "bad", text: `Atenção: ${oldOpen.length} conta${oldOpen.length > 1 ? "s" : ""} de mês anterior ainda em aberto, somando ${brl(sum(oldOpen, x => x.cents))}. A mais antiga: ${o.title}, venceu em ${fmtDate(o.date)} (${brl(o.cents)}).`, acts: [[o.kind === "fat" ? "Pagar fatura" : "Dar baixa", (o.kind === "fat" ? "bpay:" : "baixa:") + o.id]] }); }
   dueSoon(3).filter(i => i.due >= monthStart).forEach(i => crit.push({ key: "fat:" + i.card.id + ":" + i.inv + ":" + td, cls: i.due < td ? "bad" : "", text: i.due < td ? `A fatura do ${i.card.name} (${invLabel(i.inv)}) venceu em ${fmtDate(i.due)}: ${brl(i.total)}.` : `A fatura do ${i.card.name} (${invLabel(i.inv)}) vence ${i.due === td ? "hoje" : "em " + fmtDate(i.due)}: ${brl(i.total)}. Ela sai da conta ${accName(i.acc)}.`, acts: [["Ver faturas", "go:lanc"], ["Ok", "dis:fat:" + i.card.id + ":" + i.inv + ":" + td]] }));
+  const fut = store.tx.filter(t => !t.planned && !t.card && !t.ex && !t.recId && t.date > td).sort((x, y) => x.date.localeCompare(y.date));
+  if (fut.length) { const f = fut[0], n = fut.length; crit.push({ key: "futpaid:" + td.slice(0, 7) + ":" + n + ":" + sum(fut, t => t.cents), cls: "", text: `${n === 1 ? "1 lançamento tem" : n + " lançamentos têm"} data futura e já ${n === 1 ? "conta" : "contam"} como ${n === 1 ? "pago" : "pagos"} (${brl(sum(fut, t => t.cents))}), por exemplo ${f.desc || f.cat} em ${fmtDate(f.date)}. Se ainda não pagou, programe: fica pendente em Contas em aberto e você dá baixa no dia.`, acts: [[n === 1 ? "Programar" : "Programar todos", "futprog:all"], ["Já está pago", "dis:futpaid:" + td.slice(0, 7) + ":" + n + ":" + sum(fut, t => t.cents)]] }); }
   missingBills(td).forEach(m => info.push({ key: "miss:" + m.id + ":" + td.slice(0, 7), cls: "", text: `${m.desc} veio em ${m.n} dos últimos 3 meses (cerca de ${brl(m.cents)}, por volta do dia ${m.day}) e ainda não foi lançada neste mês. Será que esqueceu?`, acts: [["Lançar agora", "missadd:" + m.id], ["Repetir todo mês", "missrep:" + m.id], ["Não vem este mês", "dis:miss:" + m.id + ":" + td.slice(0, 7)]] }));
   const subs = {}; store.tx.filter(t => t.type === "out" && t.cat === "Assinaturas" && t.date.startsWith(td.slice(0, 7)) && !t.ex).forEach(t => { (subs[normDesc(t.desc)] = subs[normDesc(t.desc)] || []).push(t); });
   Object.entries(subs).filter(([k, v]) => k && v.length > 1).forEach(([k, v]) => crit.push({ key: "dup:" + k + ":" + td.slice(0, 7), cls: "bad", text: `Assinatura possivelmente duplicada: "${v[0].desc}" aparece ${v.length} vezes neste mês (${brl(sum(v, t => t.cents))}).`, acts: [["Marcar para cancelar", "canc:" + k + "|" + v[0].desc], ["Ignorar", "dis:dup:" + k + ":" + td.slice(0, 7)]] }));
@@ -2245,6 +2249,11 @@ function xClick(t) {
     const d = today().slice(0, 7) + "-" + pad2(Math.min(Math.max(m.day, 1), daysIn(...today().slice(0, 7).split("-").map(Number))));
     openSheet("out", { val: (m.cents / 100).toFixed(2).replace(".", ","), desc: m.desc, cat: m.cat, acc: m.acc, date: k === "missrep" ? d : today(), repeat: k === "missrep", planned: k === "missrep", note: k === "missrep" ? "Confira o valor médio e o dia. A conta passa a ser prevista todo mês e você dá baixa com o valor real quando chegar." : "Valor e categoria copiados dos meses anteriores. Confira antes de salvar." });
     return true;
+  }
+  if (k === "futprog") {
+    const td = today(), l = store.tx.filter(t => !t.planned && !t.card && !t.ex && !t.recId && t.date > td);
+    l.forEach(t => { t.planned = true; t.upd = Date.now(); }); save();
+    flash = l.length ? `${l.length === 1 ? "1 lançamento ficou programado" : l.length + " lançamentos ficaram programados"}. Quando pagar, toque em Dar baixa em Contas em aberto.` : ""; render(); return true;
   }
   if (k === "cancdone") { store.prefs.cancelar = (store.prefs.cancelar || []).filter(c => c.id !== a); save(); render(); return true; }
   if (k === "sob") { const c = store.caixinhas.find(y => y.id === a), v = Number(b); if (c && v > 0) { store.cxmov.push({ id: uid(), cx: c.id, date: today(), cents: v, kind: "in", acc: store.lastAcc || store.accounts[0].id }); const d = LSG("lf.dis", {}); d["sob:" + today()] = 1; LSS("lf.dis", d); save(); flash = `Guardado ${brl(v)} em ${c.name}.`; render(); } return true; }
