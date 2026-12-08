@@ -759,6 +759,19 @@ function calc(month) {
   const pOut = sum(planned.filter(t => t.type === "out"), t => t.cents), pIn = sum(planned.filter(t => t.type === "in"), t => t.cents);
   return { tx, planned, inc, out, fixed, bal: inc - out, byCat, pOut, pIn };
 }
+/* previsão de um mês: o que já foi lançado, o que está programado e o que ainda vai se repetir */
+function monthFc(m) {
+  const c = calc(m), td = today(), cur = td.slice(0, 7); let rIn = 0, rOut = 0;
+  if (m >= cur) for (const r of store.recurring) {
+    if (r.plan || r.start > m || (r.skip || []).includes(m)) continue;
+    const [y, mm] = m.split("-").map(Number), date = `${m}-${pad2(Math.min(r.day, daysIn(y, mm)))}`;
+    if (m === cur && date <= td) continue;
+    if (store.tx.some(t => t.recId === r.id && t.date.startsWith(m))) continue;
+    if (r.type === "in") rIn += r.cents; else rOut += r.cents;
+  }
+  const pIn = c.pIn + rIn, pOut = c.pOut + rOut, inc = c.inc + pIn, out = c.out + pOut;
+  return { m, inc, out, bal: inc - out, doneIn: c.inc, doneOut: c.out, pIn, pOut, rep: rIn + rOut };
+}
 /* contas */
 const ACC_TYPES = ["Conta corrente", "Poupança", "Carteira (dinheiro)", "Outra"];
 const accOf = t => store.accounts.some(a => a.id === t.acc) ? t.acc : store.accounts[0].id;
@@ -1277,6 +1290,20 @@ function viewAjustes() {
     </section>`;
 }
 
+/* quadro de 3 meses na tela inicial: mês anterior, mês em exibição e próximo */
+function fc3() {
+  const td = today(), cur = td.slice(0, 7), brlR = v => "R$ " + Math.round(v / 100).toLocaleString("pt-BR"), sg = v => (v < 0 ? "−" : "") + brlR(Math.abs(v));
+  const cols = [-1, 0, 1].map(k => { const m = shift(ym, k), f = monthFc(m), past = m < cur, here = m === cur;
+    const tag = k === 0 ? (here ? "este mês" : "em exibição") : here ? "" : "";
+    const note = past ? (f.pOut || f.pIn ? `${f.pOut ? `<b class="neg">${brlR(f.pOut)}</b> a pagar em aberto` : ""}${f.pOut && f.pIn ? " · " : ""}${f.pIn ? `<b class="pos">${brlR(f.pIn)}</b> a receber em aberto` : ""}` : "tudo baixado")
+      : (f.pOut || f.pIn ? `previsto: ${f.pOut ? `<b class="neg">${brlR(f.pOut)}</b> a pagar` : ""}${f.pOut && f.pIn ? " · " : ""}${f.pIn ? `<b class="pos">${brlR(f.pIn)}</b> a receber` : ""}` : "nada programado");
+    const lab = `<span class="label">${MES3[Number(m.slice(5)) - 1]}/${m.slice(2, 4)}${tag ? " · " + tag : ""}</span>`;
+    const body = `${lab}<div class="r"><span>Receitas</span><b class="num pos">${brlR(f.inc)}</b></div><div class="r"><span>Despesas</span><b class="num neg">${brlR(f.out)}</b></div><div class="r s"><span>Saldo${past ? "" : " previsto"}</span><b class="num ${f.bal < 0 ? "neg" : ""}">${sg(f.bal)}</b></div><div class="sub">${note}</div>`;
+    return k === 0 ? `<div class="m on">${body}</div>` : `<button type="button" class="m" data-m="${k}" aria-label="Ir para ${monthLabel(m)}">${body}</button>`; });
+  const any = [-1, 0, 1].some(k => { const f = monthFc(shift(ym, k)); return f.pOut || f.pIn; });
+  return `<div class="fc"><div class="label">Mês passado, este mês e próximo</div><div class="fc3">${cols.join("")}</div>
+    <div class="muted">Receitas e despesas somam o que já foi lançado mais o que está programado (inclui contas que se repetem todo mês e faturas de cartão). Valores em reais inteiros. Toque no mês vizinho para abrir.${any ? "" : " Para programar uma conta futura, escolha “Vou pagar” ou “Vou receber” ao lançar: ela aparece em Contas em aberto e você dá baixa quando acontecer."}</div></div>`;
+}
 function render() {
   $("bottom").hidden = mode !== "app";
   const app = $("app");
@@ -1306,7 +1333,7 @@ function render() {
       <div class="stats"><div><div class="label">Taxa de poupança</div><div class="v num ${rate !== null && rate < 0 ? "neg" : ""}">${rate === null ? "—" : (rate < 0 ? "−" : "") + pct(Math.abs(rate))}</div></div>
         <div><div class="label">Fixas / renda</div><div class="v num">${fixedShare === null ? "—" : pct(fixedShare)}</div></div></div>
       ${cardOutM ? `<div class="muted" style="margin-top:8px">Inclui <b class="num">${brl(cardOutM)}</b> de compras no cartão (fatura${cardInvs.length > 1 ? "s" : ""} de ${cardInvs.map(invLabel).join(", ")}).</div>` : ""}
-      ${c.pOut || c.pIn ? `<div class="fc"><div class="label">Previsto para o mês</div><div class="muted">A pagar <b class="num neg">${brl(c.pOut)}</b> · a receber <b class="num pos">${brl(c.pIn)}</b></div><div>Saldo previsto: <b class="num ${c.bal + c.pIn - c.pOut < 0 ? "neg" : ""}">${c.bal + c.pIn - c.pOut < 0 ? "−" : ""}${brl(Math.abs(c.bal + c.pIn - c.pOut))}</b></div></div>` : ""}
+      ${fc3()}
     </div></div>
     <div class="tabs" role="tablist">${tabs.map(t => `<button role="tab" data-tab="${t[0]}" aria-selected="${tab === t[0]}">${t[1]}</button>`).join("")}</div>
     ${body}`;
@@ -1320,7 +1347,7 @@ function openSheet(type, pre = {}, editId = null) {
   const isOut = type === "out", ed = editId ? store.tx.find(x => x.id === editId) : null;
   if (editId && !ed) return;
   let fixed = !!pre.fixed || (!!pre.repeat && isOut), repeat = !!pre.repeat && !ed, planned = !!pre.planned && !pre.card && !pre.credit, useCard = isOut && ((!!pre.card && !!cardById(pre.card)) || !!pre.credit);
-  let recAll = false, sibAll = false, sched = true, dueTouched = false, schedTouched = false, accTouched = !!pre.acc;
+  let recAll = false, sibAll = false, sched = true, dueTouched = false, schedTouched = false, accTouched = !!pre.acc, planTouched = !!ed || pre.planned !== undefined;
   const recT = ed && ed.recId ? store.recurring.find(r => r.id === ed.recId) : null;
   const sibs = ed && ed.parc ? store.tx.filter(x => x.id !== ed.id && x.parc && x.parc.grp === ed.parc.grp) : [];
   const cardSel = useCard && cardById(pre.card) ? pre.card : (cardById(store.lastCard) ? store.lastCard : (store.cards[0] || {}).id || "__new");
@@ -1351,10 +1378,10 @@ function openSheet(type, pre = {}, editId = null) {
       <label>Categoria<select id="f-cat">${catOpts(isOut ? catsOut() : catsIn(), pre.cat)}<option value="__new">＋ Nova categoria…</option></select></label>
       <label>Data<input type="date" id="f-date" value="${/^\d{4}-\d{2}-\d{2}$/.test(pre.date || "") ? pre.date : today()}"></label>
     </div>
+    <div id="plannedbox"><div class="muted" style="margin-bottom:4px">Situação</div><div class="seg"><button type="button" id="b-done" aria-pressed="${!planned}">${isOut ? "Já paguei" : "Já recebi"}</button><button type="button" id="b-plan" aria-pressed="${planned}">${isOut ? "Vou pagar (programar)" : "Vou receber (programar)"}</button></div><div class="info" id="planinfo" style="display:none"></div></div>
     <input id="newcat" maxlength="24" placeholder="Nome da nova categoria" autocomplete="off" style="display:none">
     <label><span id="acclabt">${isOut ? "Sai da conta" : "Entra na conta"}</span><select id="f-acc">${accOptions(accSel)}<option value="__new">＋ Nova conta…</option></select></label>
     <input id="newacc" maxlength="30" placeholder="Nome da nova conta" autocomplete="off" style="display:none">
-    <div id="plannedbox"><button type="button" class="toggle" id="b-plan" aria-pressed="${planned}" style="width:100%">${isOut ? "É uma previsão: ainda não paguei (a data é o vencimento)" : "É uma previsão: ainda não recebi (a data é a esperada)"}</button></div>
     ${isOut ? `<div><div class="muted" style="margin-bottom:4px">Esta despesa é</div><div class="seg"><button type="button" id="b-var" aria-pressed="${!fixed}">Variável</button><button type="button" id="b-fix" aria-pressed="${fixed}">Fixa</button></div></div>` : ""}
     ${ed ? "" : `<button type="button" class="toggle" id="b-rep" aria-pressed="${repeat}">Repetir todo mês neste dia</button>`}
     ${ed ? "" : `<div class="info" id="repinfo" style="display:none">Conta que muda de valor todo mês, como luz, água ou internet? Informe o valor médio e deixe como previsão. Quando a fatura chegar, toque em Dar baixa e informe o valor real: só aquele mês muda, o valor médio continua para os próximos.<button type="button" class="ghost" id="b-avg" style="margin-top:8px">Usar como previsão (valor médio)</button></div>`}
@@ -1365,6 +1392,10 @@ function openSheet(type, pre = {}, editId = null) {
     <button class="ghost" type="button" id="cancel">Cancelar</button>
   </form></div>`;
   const pr = (id, v) => { const el = $(id); if (el) el.setAttribute("aria-pressed", v); };
+  const setPlan = (v, touch) => {
+    planned = v; if (touch) planTouched = true; pr("b-plan", v); pr("b-done", !v);
+    const pi = $("planinfo"); if (pi) { pi.style.display = v ? "" : "none"; pi.textContent = isOut ? "Conta programada: não mexe no saldo até você dar baixa. No dia do vencimento ela aparece em Contas em aberto; toque em Dar baixa (paguei) e confirme o valor e a data." : "Receita programada: não entra no saldo até você dar baixa. No dia esperado ela aparece em Contas em aberto; toque em Dar baixa (recebi) quando o dinheiro cair."; }
+  };
   const curCard = () => { const v = $("f-card").value; if (v === "__new") { const c = Number($("nc-close").value), d = Number($("nc-due").value); return (c >= 1 && c <= 31 && d >= 1 && d <= 31) ? { id: "__new", close: Math.floor(c), due: Math.floor(d) } : null; } return cardById(v) || null; };
   const refresh = () => {
     sh("cardbox", isOut && useCard, "flex"); sh("plannedbox", !useCard); sh("parlbl", !ed);
@@ -1388,7 +1419,7 @@ function openSheet(type, pre = {}, editId = null) {
     $("b-fix").onclick = () => { fixed = true; pr("b-fix", true); pr("b-var", false); };
     $("f-desc").addEventListener("input", e => { const h = classify(e.target.value); if (h && catsOut().includes(h) && $("f-cat").value !== "__new") $("f-cat").value = h; });
     $("b-cash").onclick = () => { useCard = false; refresh(); };
-    $("b-cred").onclick = () => { useCard = true; planned = false; pr("b-plan", false); refresh(); };
+    $("b-cred").onclick = () => { useCard = true; setPlan(false, false); refresh(); };
     $("f-card").onchange = refresh;
     ["nc-close", "nc-due", "f-date", "f-par", "f-val"].forEach(id => { $(id).addEventListener("input", refresh); $(id).addEventListener("change", refresh); });
     $("f-due").addEventListener("input", () => { dueTouched = true; });
@@ -1396,13 +1427,16 @@ function openSheet(type, pre = {}, editId = null) {
   }
   $("f-cat").onchange = () => { sh("newcat", $("f-cat").value === "__new"); if ($("f-cat").value === "__new") $("newcat").focus(); };
   $("f-acc").onchange = () => { accTouched = true; sh("newacc", $("f-acc").value === "__new"); if ($("f-acc").value === "__new") $("newacc").focus(); };
-  $("b-plan").onclick = () => { planned = !planned; pr("b-plan", planned); };
+  $("b-plan").onclick = () => setPlan(true, true);
+  $("b-done").onclick = () => setPlan(false, true);
+  const autoPlan = () => { if (!planTouched && !useCard && /^\d{4}-\d{2}-\d{2}$/.test($("f-date").value)) setPlan($("f-date").value > today(), false); };
+  $("f-date").addEventListener("input", autoPlan); $("f-date").addEventListener("change", autoPlan);
   if ($("b-rep")) $("b-rep").onclick = () => { repeat = !repeat; pr("b-rep", repeat); if (isOut && repeat) $("b-fix").click(); sh("repinfo", repeat && !useCard); };
-  if ($("b-avg")) $("b-avg").onclick = () => { if (!planned) { planned = true; pr("b-plan", true); } sh("repinfo", false); };
+  if ($("b-avg")) $("b-avg").onclick = () => { setPlan(true, true); sh("repinfo", false); };
   if ($("b-recall")) $("b-recall").onclick = () => { recAll = !recAll; pr("b-recall", recAll); };
   if ($("b-sibs")) $("b-sibs").onclick = () => { sibAll = !sibAll; pr("b-sibs", sibAll); };
   if (isOut && pre.par > 1 && !ed) $("f-par").value = String(pre.par);
-  refresh(); sh("repinfo", repeat && !useCard);
+  refresh(); sh("repinfo", repeat && !useCard); setPlan(planned, false); autoPlan();
   if (SR && $("mic")) $("mic").onclick = () => {
     try {
       const rec = new SR(); rec.lang = "pt-BR"; rec.interimResults = false; rec.maxAlternatives = 1;
