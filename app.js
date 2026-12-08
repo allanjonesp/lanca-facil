@@ -1396,6 +1396,7 @@ function openSheet(type, pre = {}, editId = null) {
     planned = v; if (touch) planTouched = true; pr("b-plan", v); pr("b-done", !v);
     const dt = $("f-date") ? $("f-date").value : "", late = !v && !!ed && !useCard && dt > today();
     const pi = $("planinfo"); if (pi && late) { pi.style.display = ""; pi.textContent = isOut ? "Esta data é futura e a despesa está contando como já paga. Se ainda não pagou, toque em “Vou pagar (programar)” e salve: ela fica pendente e você dá baixa no dia." : "Esta data é futura e a receita está contando como já recebida. Se ainda não recebeu, toque em “Vou receber (programar)” e salve: ela fica pendente e você dá baixa quando cair."; return; }
+    if (pi && v && ed && ed.planned) { pi.style.display = ""; pi.textContent = isOut ? "Conta programada, ainda não paga. Para registrar o pagamento, toque em “Já paguei”: peço o valor e a data reais e ela sai da lista de contas em aberto." : "Receita programada, ainda não recebida. Para registrar, toque em “Já recebi”: peço o valor e a data reais e ela sai da lista de contas em aberto."; return; }
     if (pi) { pi.style.display = v ? "" : "none"; pi.textContent = isOut ? "Conta programada: não mexe no saldo até você dar baixa. No dia do vencimento ela aparece em Contas em aberto; toque em Dar baixa (paguei) e confirme o valor e a data." : "Receita programada: não entra no saldo até você dar baixa. No dia esperado ela aparece em Contas em aberto; toque em Dar baixa (recebi) quando o dinheiro cair."; }
   };
   const curCard = () => { const v = $("f-card").value; if (v === "__new") { const c = Number($("nc-close").value), d = Number($("nc-due").value); return (c >= 1 && c <= 31 && d >= 1 && d <= 31) ? { id: "__new", close: Math.floor(c), due: Math.floor(d) } : null; } return cardById(v) || null; };
@@ -1430,7 +1431,10 @@ function openSheet(type, pre = {}, editId = null) {
   $("f-cat").onchange = () => { sh("newcat", $("f-cat").value === "__new"); if ($("f-cat").value === "__new") $("newcat").focus(); };
   $("f-acc").onchange = () => { accTouched = true; sh("newacc", $("f-acc").value === "__new"); if ($("f-acc").value === "__new") $("newacc").focus(); };
   $("b-plan").onclick = () => setPlan(true, true);
-  $("b-done").onclick = () => setPlan(false, true);
+  $("b-done").onclick = () => {
+    if (ed && ed.planned) { const v = parseMoney($("f-val").value); $("modal").innerHTML = ""; openBaixa(ed.id, v > 0 ? v : 0); return; }
+    setPlan(false, true);
+  };
   const autoPlan = () => { if (!planTouched && !useCard && /^\d{4}-\d{2}-\d{2}$/.test($("f-date").value)) setPlan($("f-date").value > today(), false); else setPlan(planned, false); };
   $("f-date").addEventListener("input", autoPlan); $("f-date").addEventListener("change", autoPlan);
   if ($("b-rep")) $("b-rep").onclick = () => { repeat = !repeat; pr("b-rep", repeat); if (isOut && repeat) $("b-fix").click(); sh("repinfo", repeat && !useCard); };
@@ -1534,11 +1538,11 @@ function parseMoney(s) {
 }
 
 let baixaId = null;
-function openBaixa(id) {
-  const t = store.tx.find(x => x.id === id); if (!t) return; baixaId = id;
+function openBaixa(id, cents) {
+  const t = store.tx.find(x => x.id === id); if (!t) return; baixaId = id; const v0 = cents > 0 ? cents : t.cents;
   $("modal").innerHTML = `<div class="scrim" id="scrim"><form class="sheet" id="baixa" novalidate>
     <h2>${t.type === "in" ? "Dar baixa: recebi" : "Dar baixa: paguei"}</h2><div class="muted">${esc(t.desc || t.cat)} · previsto para ${fmtDate(t.date)}</div>
-    <label>Valor ${t.type === "in" ? "recebido" : "pago"} (R$)<input class="amount" id="x-val" inputmode="decimal" value="${(t.cents / 100).toFixed(2).replace(".", ",")}"></label>
+    <label>Valor ${t.type === "in" ? "recebido" : "pago"} (R$)<input class="amount" id="x-val" inputmode="decimal" value="${(v0 / 100).toFixed(2).replace(".", ",")}"></label>
     <div class="two"><label>Data<input type="date" id="x-date" value="${today()}"></label><label>${t.type === "in" ? "Entrou na conta" : "Saiu da conta"}<select id="x-acc">${accOptions(accOf(t))}</select></label></div>
     <div class="err" id="err"></div><button class="save" type="submit">Confirmar baixa</button><button class="ghost" type="button" id="cancel">Cancelar</button></form></div>`;
   $("cancel").onclick = () => { $("modal").innerHTML = ""; };
