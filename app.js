@@ -1111,12 +1111,20 @@ function forecastCard() {
     <svg class="fcsvg" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="Previsão do saldo nos próximos 30 dias">${zero}<polyline fill="none" stroke="${min < 0 ? "var(--out)" : "var(--accent)"}" stroke-width="2" points="${pts}"/>${neg >= 0 ? `<circle cx="${X(neg).toFixed(1)}" cy="${Y(ser[neg]).toFixed(1)}" r="4" fill="var(--out)"/>` : ""}</svg>
     <div class="muted">Hoje ${brl(start)} → em 30 dias ${brl(ser[H])}. Considera o saldo das contas (sem cartão), as contas previstas e as faturas abertas.${late ? " Contas em atraso entram no dia de hoje." : ""} Não inclui gastos que você ainda vai fazer.</div></section>`;
 }
+/* situação de um lançamento para mostrar nas listas */
+function stOf(t, td) {
+  const inn = t.type === "in";
+  if (t.planned) return t.date < td ? { k: "late", txt: inn ? "a receber, atrasada" : "a pagar, vencida" } : { k: "open", txt: inn ? "a receber" : "a pagar" };
+  if (!t.card && !t.ex && !t.recId && t.date > td) return { k: "fut", txt: `data futura, já conta como ${inn ? "recebido" : "pago"}` };
+  if (t.due) return { k: "paid", txt: `${inn ? "recebido" : "pago"} em ${fmtDate(t.date).slice(0, 5)}` };
+  return null;
+}
 function miniList(c) {
   const all = [...c.tx].sort((a, b) => b.date.localeCompare(a.date)), rows = all.filter(t => homeF === "all" || t.type === homeF), show = rows.slice(0, 6);
   const chip = (k, l) => `<button class="fchip" data-hf="${k}" aria-pressed="${homeF === k}">${l}</button>`;
   return `<section class="card"><h2>Lançamentos do mês</h2>
     <div class="fchips">${chip("all", "Todos")}${chip("out", "Despesas")}${chip("in", "Receitas")}</div>
-    ${show.length ? `<div class="list">${show.map(t => `<button class="mrow" data-edit="${t.id}" aria-label="Editar lançamento"><div><div class="d">${esc(t.desc || t.cat)}</div><div class="m">${fmtDate(t.date).slice(0, 5)} · ${esc(t.cat)}${t.card && cardById(t.card) ? " · cartão" : ""}</div></div><div class="a num ${t.type === "in" ? "pos" : "neg"}">${t.type === "in" ? "+" : "−"}${brl(t.cents)}</div></button>`).join("")}</div>` : `<div class="empty">${all.length ? "Nada nesta seleção." : "Nada lançado neste mês."}</div>`}
+    ${show.length ? `<div class="list">${show.map(t => `<button class="mrow" data-edit="${t.id}" aria-label="Editar lançamento"><div><div class="d">${esc(t.desc || t.cat)}</div><div class="m">${fmtDate(t.date).slice(0, 5)} · ${esc(t.cat)}${t.card && cardById(t.card) ? " · cartão" : ""}${(() => { const z = stOf(t, today()); return z ? ` · <b class="st-${z.k}">${z.txt}</b>` : ""; })()}</div></div><div class="a num ${t.type === "in" ? "pos" : "neg"}">${t.type === "in" ? "+" : "−"}${brl(t.cents)}</div></button>`).join("")}</div>` : `<div class="empty">${all.length ? "Nada nesta seleção." : "Nada lançado neste mês."}</div>`}
     ${rows.length > show.length ? `<button class="ghost" data-x="go:lanc">Ver todos (${rows.length})</button>` : ""}
     <div class="muted">Toque em um lançamento para editar.</div></section>`;
 }
@@ -1188,11 +1196,12 @@ let rowX = "";
 function itemRow(t) {
   const late = t.planned && t.date < today();
   const multi = store.accounts.length > 1, open = rowX === t.id;
-  const tags = `${t.card && cardById(t.card) ? `<span class="tag cc">cartão ${esc(cardById(t.card).name)} · fatura ${invLabel(t.inv)}</span>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : ""}${t.ex ? `<span class="tag">exemplo</span>` : ""}`;
+  const tags = `${t.card && cardById(t.card) ? `<span class="tag cc">cartão ${esc(cardById(t.card).name)} · fatura ${invLabel(t.inv)}</span>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : ""}${(() => { const z = stOf(t, today()); return z && z.k !== "late" ? `<span class="tag st-${z.k}">${z.txt}</span>` : ""; })()}${t.ex ? `<span class="tag">exemplo</span>` : ""}`;
   return `<div class="item">
       <button class="rowbtn" data-rx="${t.id}" aria-expanded="${open}" aria-label="Opções do lançamento"><div class="d">${esc(t.desc || t.cat)}</div>
         <div class="m">${fmtDate(t.date)} · ${esc(t.cat)}${multi ? " · " + esc(accName(accOf(t))) : ""}${tags}</div></button>
       <div class="a num ${t.type === "in" ? "pos" : "neg"}">${t.type === "in" ? "+" : "−"}${brl(t.cents)}</div>
+      ${!t.planned && !open && stOf(t, today()) && stOf(t, today()).k === "fut" ? `<div class="acts"><button class="ghost" data-x="futprog:${t.id}" style="padding:4px 10px;font-size:13px">${t.type === "in" ? "Ainda não recebi: programar" : "Ainda não paguei: programar"}</button></div>` : ""}
       ${t.planned && !open ? `<div class="acts"><button class="ghost" data-baixa="${t.id}" style="padding:4px 10px;font-size:13px">${t.type === "in" ? "Dar baixa (recebi)" : "Dar baixa (paguei)"}</button></div>` : ""}
       ${open ? `<div class="acts" style="flex-wrap:wrap"><select class="catsel" data-cat="${t.id}" aria-label="Categoria">${catOpts(t.type === "in" ? catsIn() : catsOut(), t.cat)}</select>
       ${multi ? `<select class="catsel" data-acc="${t.id}" aria-label="Conta">${accOptions(accOf(t))}</select>` : ""}
@@ -2255,7 +2264,7 @@ function xClick(t) {
     return true;
   }
   if (k === "futprog") {
-    const td = today(), l = store.tx.filter(t => !t.planned && !t.card && !t.ex && !t.recId && t.date > td);
+    const td = today(), l = store.tx.filter(t => !t.planned && !t.card && !t.ex && !t.recId && t.date > td && (a === "all" || t.id === a));
     l.forEach(t => { t.planned = true; t.upd = Date.now(); }); save();
     flash = l.length ? `${l.length === 1 ? "1 lançamento ficou programado" : l.length + " lançamentos ficaram programados"}. Quando pagar, toque em Dar baixa em Contas em aberto.` : ""; render(); return true;
   }
