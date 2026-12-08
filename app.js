@@ -1117,14 +1117,15 @@ function stOf(t, td) {
   if (t.planned) return t.date < td ? { k: "late", txt: inn ? "a receber, atrasada" : "a pagar, vencida" } : { k: "open", txt: inn ? "a receber" : "a pagar" };
   if (!t.card && !t.ex && !t.recId && t.date > td) return { k: "fut", txt: `data futura, já conta como ${inn ? "recebido" : "pago"}` };
   if (t.due) return { k: "paid", txt: `✓ ${inn ? "baixada, recebida" : "baixada, paga"} em ${fmtDate(t.date).slice(0, 5)}${t.due !== t.date ? ` (venc. ${fmtDate(t.due).slice(0, 5)})` : ""}` };
-  return null;
+  if (t.card || t.ex) return null;
+  return { k: "done", txt: inn ? "✓ recebido" : "✓ pago" };
 }
 function miniList(c) {
   const all = [...c.tx].sort((a, b) => b.date.localeCompare(a.date)), rows = all.filter(t => homeF === "all" || t.type === homeF), show = rows.slice(0, 6);
   const chip = (k, l) => `<button class="fchip" data-hf="${k}" aria-pressed="${homeF === k}">${l}</button>`;
   return `<section class="card"><h2>Lançamentos do mês</h2>
     <div class="fchips">${chip("all", "Todos")}${chip("out", "Despesas")}${chip("in", "Receitas")}</div>
-    ${show.length ? `<div class="list">${show.map(t => `<button class="mrow" data-edit="${t.id}" aria-label="Editar lançamento"><div><div class="d">${esc(t.desc || t.cat)}</div><div class="m">${fmtDate(t.date).slice(0, 5)} · ${esc(t.cat)}${t.card && cardById(t.card) ? " · cartão" : ""}${(() => { const z = stOf(t, today()); return z ? ` · <b class="st-${z.k}">${z.txt}</b>` : ""; })()}</div></div><div class="a num ${t.type === "in" ? "pos" : "neg"}">${t.type === "in" ? "+" : "−"}${brl(t.cents)}</div></button>`).join("")}</div>` : `<div class="empty">${all.length ? "Nada nesta seleção." : "Nada lançado neste mês."}</div>`}
+    ${show.length ? `<div class="list">${show.map(t => `<button class="mrow${(() => { const z = stOf(t, today()); return z ? " sb-" + z.k : ""; })()}" data-edit="${t.id}" aria-label="Editar lançamento"><div><div class="d">${esc(t.desc || t.cat)}</div><div class="m">${fmtDate(t.date).slice(0, 5)} · ${esc(t.cat)}${t.card && cardById(t.card) ? " · cartão" : ""}${(() => { const z = stOf(t, today()); return z ? ` · <b class="st-${z.k}">${z.txt}</b>` : ""; })()}</div></div><div class="a num ${t.type === "in" ? "pos" : "neg"}">${t.type === "in" ? "+" : "−"}${brl(t.cents)}</div></button>`).join("")}</div>` : `<div class="empty">${all.length ? "Nada nesta seleção." : "Nada lançado neste mês."}</div>`}
     ${rows.length > show.length ? `<button class="ghost" data-x="go:lanc">Ver todos (${rows.length})</button>` : ""}
     <div class="muted">Toque em um lançamento para editar.</div></section>`;
 }
@@ -1197,7 +1198,8 @@ function itemRow(t) {
   const late = t.planned && t.date < today();
   const multi = store.accounts.length > 1, open = rowX === t.id;
   const tags = `${t.card && cardById(t.card) ? `<span class="tag cc">cartão ${esc(cardById(t.card).name)} · fatura ${invLabel(t.inv)}</span>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : ""}${(() => { const z = stOf(t, today()); return z && z.k !== "late" ? `<span class="tag st-${z.k}">${z.txt}</span>` : ""; })()}${t.ex ? `<span class="tag">exemplo</span>` : ""}`;
-  return `<div class="item">
+  const sk = (stOf(t, today()) || {}).k;
+  return `<div class="item${sk ? " sb-" + (sk === "late" ? "late" : sk) : ""}">
       <button class="rowbtn" data-rx="${t.id}" aria-expanded="${open}" aria-label="Opções do lançamento"><div class="d">${esc(t.desc || t.cat)}</div>
         <div class="m">${fmtDate(t.date)} · ${esc(t.cat)}${multi ? " · " + esc(accName(accOf(t))) : ""}${tags}</div></button>
       <div class="a num ${t.type === "in" ? "pos" : "neg"}">${t.type === "in" ? "+" : "−"}${brl(t.cents)}</div>
@@ -2035,6 +2037,10 @@ function alertList() {
   dueSoon(3).filter(i => i.due >= monthStart).forEach(i => crit.push({ key: "fat:" + i.card.id + ":" + i.inv + ":" + td, cls: i.due < td ? "bad" : "", text: i.due < td ? `A fatura do ${i.card.name} (${invLabel(i.inv)}) venceu em ${fmtDate(i.due)}: ${brl(i.total)}.` : `A fatura do ${i.card.name} (${invLabel(i.inv)}) vence ${i.due === td ? "hoje" : "em " + fmtDate(i.due)}: ${brl(i.total)}. Ela sai da conta ${accName(i.acc)}.`, acts: [["Ver faturas", "go:lanc"], ["Ok", "dis:fat:" + i.card.id + ":" + i.inv + ":" + td]] }));
   const fut = store.tx.filter(t => !t.planned && !t.card && !t.ex && !t.recId && t.date > td).sort((x, y) => x.date.localeCompare(y.date));
   if (fut.length) { const f = fut[0], n = fut.length; crit.push({ key: "futpaid:" + td.slice(0, 7) + ":" + n + ":" + sum(fut, t => t.cents), cls: "", text: `${n === 1 ? "1 lançamento tem" : n + " lançamentos têm"} data futura e já ${n === 1 ? "conta" : "contam"} como ${n === 1 ? "pago" : "pagos"} (${brl(sum(fut, t => t.cents))}), por exemplo ${f.desc || f.cat} em ${fmtDate(f.date)}. Se ainda não pagou, programe: fica pendente em Contas em aberto e você dá baixa no dia.`, acts: [[n === 1 ? "Programar" : "Programar todos", "futprog:all"], ["Já está pago", "dis:futpaid:" + td.slice(0, 7) + ":" + n + ":" + sum(fut, t => t.cents)]] }); }
+  if (store.cards.length) {
+    const cp = store.tx.filter(t => t.type === "out" && !t.card && !t.planned && !t.ex && txMonth(t).startsWith(ym) && /cart[aã]o|fatura/i.test(t.desc || ""));
+    if (cp.length) info.push({ key: "cardpay:" + ym + ":" + cp.length + ":" + sum(cp, t => t.cents), cls: "", text: `${cp.length === 1 ? "1 lançamento parece" : cp.length + " lançamentos parecem"} pagamento de cartão lançado como despesa (${brl(sum(cp, t => t.cents))}), por exemplo ${cp[0].desc}. As compras do cartão já contam como despesa na fatura. Se o pagamento também está lançado aqui, o gasto fica contado duas vezes. Para pagar a fatura sem duplicar, use Pagar fatura em Lançar.`, acts: [["Ver faturas", "go:lanc"], ["Está certo", "dis:cardpay:" + ym + ":" + cp.length + ":" + sum(cp, t => t.cents)]] });
+  }
   missingBills(td).forEach(m => info.push({ key: "miss:" + m.id + ":" + td.slice(0, 7), cls: "", text: `${m.desc} veio em ${m.n} dos últimos 3 meses (cerca de ${brl(m.cents)}, por volta do dia ${m.day}) e ainda não foi lançada neste mês. Será que esqueceu?`, acts: [["Lançar agora", "missadd:" + m.id], ["Repetir todo mês", "missrep:" + m.id], ["Não vem este mês", "dis:miss:" + m.id + ":" + td.slice(0, 7)]] }));
   const subs = {}; store.tx.filter(t => t.type === "out" && t.cat === "Assinaturas" && t.date.startsWith(td.slice(0, 7)) && !t.ex).forEach(t => { (subs[normDesc(t.desc)] = subs[normDesc(t.desc)] || []).push(t); });
   Object.entries(subs).filter(([k, v]) => k && v.length > 1).forEach(([k, v]) => crit.push({ key: "dup:" + k + ":" + td.slice(0, 7), cls: "bad", text: `Assinatura possivelmente duplicada: "${v[0].desc}" aparece ${v.length} vezes neste mês (${brl(sum(v, t => t.cents))}).`, acts: [["Marcar para cancelar", "canc:" + k + "|" + v[0].desc], ["Ignorar", "dis:dup:" + k + ":" + td.slice(0, 7)]] }));
