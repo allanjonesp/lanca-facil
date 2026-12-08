@@ -1,3 +1,4 @@
+const APP_VER = "14";
 /* Lança Fácil: código do app. Fica em arquivo separado para a política de segurança (CSP) bloquear script injetado. */
 /* contra clickjacking: o app não deve rodar dentro de outra página */
 if (window.top !== window.self) { try { window.top.location = window.self.location.href; } catch (_) {} document.documentElement.innerHTML = ""; throw new Error("app bloqueado dentro de moldura"); }
@@ -1345,7 +1346,8 @@ function render() {
       ${fc3()}
     </div></div>
     <div class="tabs" role="tablist">${tabs.map(t => `<button role="tab" data-tab="${t[0]}" aria-selected="${tab === t[0]}">${t[1]}</button>`).join("")}</div>
-    ${body}`;
+    ${body}
+    <div class="muted verfoot">Lança Fácil · versão ${APP_VER}</div>`;
   updBadge();
   if (pendingShare && !$("modal").innerHTML) { const sh = pendingShare; pendingShare = ""; setTimeout(() => { if (mode === "app") msgFinish(sh); }, 0); }
   if (!store.prefs.onboarded && !onbShown && !$("modal").innerHTML) { onbShown = true; setTimeout(() => { if (mode === "app") onbOpen(1); }, 0); }
@@ -2440,7 +2442,8 @@ function installActs(kind, close) {
   return (kind === "prompt" ? `<button class="save" data-inst="go" style="padding:8px 14px">Instalar app</button>` : kind === "inapp" ? `<button class="ghost" data-inst="copy" style="padding:8px 14px">Copiar endereço</button>` : "") + (close ? `<button class="ghost" data-inst="no" style="padding:8px 14px">${kind === "ios" ? "Entendi" : "Agora não"}</button>` : "");
 }
 function installCard() {
-  const i = installInfo(); if (!i) return "";
+  if (isStandalone()) return `<section class="card more"><h2>Ícone no celular</h2><div class="muted">✓ O Lança Fácil já está instalado e abre direto da tela inicial.</div></section>`;
+  const i = installInfo() || { kind: "manual", text: isIOS ? "Para criar o ícone no iPhone, abra este endereço no Safari, toque em Compartilhar (o quadrado com a seta) e depois em “Adicionar à Tela de Início”." : "Para criar o ícone no Android: abra este endereço no Chrome, toque nos três pontinhos (⋮) no canto e escolha “Instalar app” ou “Adicionar à tela inicial”." };
   return `<section class="card more"><h2>Instalar no celular</h2><div class="muted">${esc(i.text)}</div><div class="acts" style="justify-content:flex-start">${installActs(i.kind, false)}</div><div class="muted" id="instmsg"></div></section>`;
 }
 function installBar() {
