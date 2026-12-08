@@ -1116,7 +1116,7 @@ function stOf(t, td) {
   const inn = t.type === "in";
   if (t.planned) return t.date < td ? { k: "late", txt: inn ? "a receber, atrasada" : "a pagar, vencida" } : { k: "open", txt: inn ? "a receber" : "a pagar" };
   if (!t.card && !t.ex && !t.recId && t.date > td) return { k: "fut", txt: `data futura, já conta como ${inn ? "recebido" : "pago"}` };
-  if (t.due) return { k: "paid", txt: `${inn ? "recebido" : "pago"} em ${fmtDate(t.date).slice(0, 5)}` };
+  if (t.due) return { k: "paid", txt: `✓ ${inn ? "baixada, recebida" : "baixada, paga"} em ${fmtDate(t.date).slice(0, 5)}${t.due !== t.date ? ` (venc. ${fmtDate(t.due).slice(0, 5)})` : ""}` };
   return null;
 }
 function miniList(c) {
