@@ -184,6 +184,8 @@ textarea { font: inherit; width: 100%; min-height: 70px; background: var(--bg); 
 .stp h3 { margin: 0; font-size: 15px; font-family: var(--font-display); }
 .stp p { margin: 2px 0 0; font-size: 14px; }
 .chip { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 8px; padding: 1px 8px; margin-top: 4px; }
+.st-open, .st-fut { color: var(--warn); } .st-late { color: var(--out); } .st-paid { color: var(--in); }
+.tag.st-open, .tag.st-fut { border-color: var(--warn); } .tag.st-paid { border-color: var(--in); }
 .chip.ok { background: var(--in-soft); color: var(--in); } .chip.att { background: var(--warn-soft); color: var(--warn); }
 .disc { font-size: 12.5px; color: var(--muted); border: 1px dashed var(--line); border-radius: 12px; padding: 10px 12px; }
 .inline { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
