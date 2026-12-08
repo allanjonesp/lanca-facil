@@ -1,4 +1,4 @@
-const C="lancafacil-v7",F=["config.js","app.js","vendor/supabase.js","vendor/591.supabase.js","./","index.html","manifest.webmanifest","icons/icon-192.png","icons/icon-512.png"];
+const C="lancafacil-v8",F=["config.js","app.js","vendor/supabase.js","vendor/591.supabase.js","./","index.html","manifest.webmanifest","icons/icon-192.png","icons/icon-512.png"];
 self.addEventListener("install",e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(F)));self.skipWaiting()});
 self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))));self.clients.claim()});
 self.addEventListener("fetch",e=>{if(e.request.method!=="GET")return;e.respondWith(fetch(e.request,new URL(e.request.url).origin===location.origin?{cache:"no-store"}:undefined).then(r=>{if(new URL(e.request.url).origin===location.origin){const cp=r.clone();caches.open(C).then(c=>c.put(e.request,cp))}return r}).catch(()=>caches.match(e.request).then(r=>r||caches.match("index.html"))))});
