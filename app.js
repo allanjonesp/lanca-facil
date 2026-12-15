@@ -1,4 +1,4 @@
-const APP_VER = "14";
+const APP_VER = "15";
 /* Lança Fácil: código do app. Fica em arquivo separado para a política de segurança (CSP) bloquear script injetado. */
 /* contra clickjacking: o app não deve rodar dentro de outra página */
 if (window.top !== window.self) { try { window.top.location = window.self.location.href; } catch (_) {} document.documentElement.innerHTML = ""; throw new Error("app bloqueado dentro de moldura"); }
@@ -57,14 +57,14 @@ function sanitizeStore(st) {
   for (const k of ["accounts", "cards", "bills", "recurring", "caixinhas", "cxmov", "reflex"]) arr(k).forEach(x => { if ("id" in x) x.id = sid(x.id); });
   arr("accounts").forEach(a => { a.opening = Number.isFinite(a.opening) ? Math.round(a.opening) : 0; });
   arr("cards").forEach(c => { c.acc = sid(c.acc); c.close = Math.min(31, Math.max(1, Math.round(Number(c.close)) || 1)); c.due = Math.min(31, Math.max(1, Math.round(Number(c.due)) || 1)); });
-  arr("bills").forEach(b => { b.card = sid(b.card); if (!okMonth(b.inv)) b.inv = ""; });
+  arr("bills").forEach(b => { b.card = sid(b.card); if (!okMonth(b.inv)) b.inv = ""; if (b.pays !== undefined) b.pays = (Array.isArray(b.pays) ? b.pays : []).filter(q => q && typeof q === "object" && okDate(q.date)).map(q => ({ ...q, id: sid(q.id), cents: Number.isFinite(q.cents) ? Math.round(q.cents) : 0, acc: sid(q.acc) })); });
   arr("recurring").forEach(r => { r.acc = sid(r.acc); if (r.card) r.card = sid(r.card); r.cents = Number.isFinite(r.cents) ? Math.round(r.cents) : 0; r.day = Math.min(31, Math.max(1, Math.round(Number(r.day)) || 1)); if (!okMonth(r.start)) r.start = today().slice(0, 7); r.type = r.type === "in" ? "in" : "out"; });
   arr("caixinhas").forEach(c => { if (c.aporte && typeof c.aporte !== "object") delete c.aporte; });
   arr("cxmov").forEach(m => { m.cx = sid(m.cx); m.acc = sid(m.acc); m.cents = Number.isFinite(m.cents) ? Math.round(m.cents) : 0; });
   st.tx = (Array.isArray(st.tx) ? st.tx : []).filter(t => t && typeof t === "object" && okDate(t.date));
   st.tx.forEach(t => {
     t.id = sid(t.id); t.type = t.type === "in" ? "in" : "out"; t.cents = Number.isFinite(t.cents) ? Math.round(t.cents) : 0;
-    if (t.acc) t.acc = sid(t.acc); if (t.recId) t.recId = sid(t.recId); if (t.grp) t.grp = sid(t.grp);
+    if (t.acc) t.acc = sid(t.acc); if (t.recId) t.recId = sid(t.recId); if (t.grp) t.grp = sid(t.grp); if (t.pg) t.pg = sid(t.pg);
     if (t.card) { t.card = sid(t.card); if (!okMonth(t.inv)) { delete t.card; delete t.inv; } }
     if (t.parc && typeof t.parc === "object") t.parc.grp = sid(t.parc.grp); else delete t.parc;
   });
@@ -783,9 +783,9 @@ function accBalances(month) {
     const ins = x => sum(x.filter(t => t.type === "in"), t => t.cents), outs = x => sum(x.filter(t => t.type === "out"), t => t.cents);
     const m = mine.filter(t => t.date.startsWith(month));
     const cxm = sum((store.cxmov || []).filter(x => x.acc === a.id), x => x.cents);
-    const paid = store.bills.filter(b => b.paid && b.acc === a.id);
+    const paid = store.bills.flatMap(b => billPays(b)).filter(q => q.acc === a.id);
     const cartao = sum(store.tx.filter(t => !t.planned && t.card && accOf(t) === a.id && txMonth(t) === month), t => t.cents);
-    return { a, bal: a.opening + ins(mine) - outs(mine) - cxm - sum(paid, b => b.paidCents || 0), min: ins(m), mout: outs(m), cartao, fat: sum(paid.filter(b => b.paid.startsWith(month)), b => b.paidCents || 0) };
+    return { a, bal: a.opening + ins(mine) - outs(mine) - cxm - sum(paid, q => q.cents || 0), min: ins(m), mout: outs(m), cartao, fat: sum(paid.filter(q => q.date.startsWith(month)), q => q.cents || 0) };
   });
 }
 
@@ -803,12 +803,25 @@ const invLabel = inv => { const [y, m] = inv.split("-"); return MES3[Number(m) -
 const billRec = (cid, inv) => store.bills.find(b => b.card === cid && b.inv === inv);
 function ensureBill(cid, inv, patch) { let b = billRec(cid, inv); if (!b) { b = { id: uid(), card: cid, inv }; store.bills.push(b); } Object.assign(b, patch || {}, { upd: Date.now() }); return b; }
 const accValid = id => store.accounts.some(a => a.id === id) ? id : store.accounts[0].id;
+/* pagamentos da fatura: lista "pays" (vários pagamentos). Faturas antigas (campos paid/paidCents) são lidas como um pagamento só. */
+const billPays = b => !b ? [] : Array.isArray(b.pays) ? b.pays : (b.paid ? [{ id: "leg", date: b.paid, cents: b.paidCents || 0, acc: b.acc }] : []);
+const billClosed = b => !!b && (Array.isArray(b.pays) ? !!b.closed : !!b.paid);
+function billPaysEdit(b) { if (!Array.isArray(b.pays)) { b.closed = !!b.paid; b.pays = billPays(b).map(q => ({ ...q })); delete b.paid; delete b.paidCents; } return b.pays; }
+/* pagamento parcial de uma conta prevista: os pagamentos viram lançamentos reais (campo pg liga todos); o previsto guarda só o que falta */
+function famOf(t) { if (!t.pg) return null; const m = store.tx.filter(x => x.pg === t.pg), paid = sum(m.filter(x => !x.planned), x => x.cents), op = m.find(x => x.planned); return { paid, rest: op ? op.cents : 0, total: Math.max(paid + (op ? op.cents : 0), ...m.map(x => x.total || 0)), n: m.filter(x => !x.planned).length }; }
+function famAdjust(t, delta) {
+  if (!t.pg || !delta) return;
+  const op = store.tx.find(x => x.pg === t.pg && x.planned && x.id !== t.id);
+  if (op) { op.cents += delta; op.upd = Date.now(); if (op.cents <= 0) { (store.del = store.del || []).push(op.id); store.tx = store.tx.filter(x => x.id !== op.id); } }
+  else if (delta > 0) store.tx.push({ id: uid(), date: t.due || t.date, type: t.type, cat: t.cat, desc: t.desc, cents: delta, fixed: t.fixed, acc: t.acc, planned: true, pg: t.pg, total: t.total, upd: Date.now() });
+}
 function invoices() {
   const g = new Map(), key = (c, i) => c + "|" + i;
   for (const t of store.tx) { if (!t.card || !t.inv) continue; const c = cardById(t.card); if (!c) continue; const k = key(t.card, t.inv); if (!g.has(k)) g.set(k, { card: c, inv: t.inv, tx: [], total: 0 }); const o = g.get(k); o.tx.push(t); o.total += t.cents; }
   for (const b of store.bills) { const c = cardById(b.card); if (!c) continue; const k = key(b.card, b.inv); if (!g.has(k)) g.set(k, { card: c, inv: b.inv, tx: [], total: 0 }); }
-  return [...g.values()].map(o => { const b = billRec(o.card.id, o.inv) || {}; return { ...o, rec: b, close: invClose(o.card, o.inv), due: b.due || invDue(o.card, o.inv), acc: accValid(b.acc || o.card.acc), sched: b.sched !== false, paid: b.paid || "", paidCents: b.paidCents || 0 }; })
-    .filter(i => i.total > 0 || i.paid).sort((a, b) => a.due.localeCompare(b.due) || a.card.name.localeCompare(b.card.name));
+  return [...g.values()].map(o => { const b = billRec(o.card.id, o.inv) || {}, pl = billPays(b), ps = sum(pl, q => q.cents || 0), isPaid = billClosed(b) || (pl.length > 0 && ps >= o.total), last = pl.map(q => q.date).sort().pop() || "";
+    return { ...o, rec: b, close: invClose(o.card, o.inv), due: b.due || invDue(o.card, o.inv), acc: accValid(b.acc || o.card.acc), sched: b.sched !== false, paid: isPaid ? (last || b.paid || "pago") : "", paidCents: ps, pays: pl, partial: !isPaid && pl.length > 0, rest: isPaid ? 0 : Math.max(0, o.total - ps) }; })
+    .filter(i => i.total > 0 || i.paid || i.pays.length).sort((a, b) => a.due.localeCompare(b.due) || a.card.name.localeCompare(b.card.name));
 }
 const dueSoon = (days) => invoices().filter(i => !i.paid && i.sched && i.due <= addDaysIso(today(), days));
 const accOptions = sel => store.accounts.map(a => `<option value="${a.id}"${a.id === sel ? " selected" : ""}>${esc(a.name)}</option>`).join("");
@@ -1050,8 +1063,8 @@ const dayDiff = (a, b) => { const p = x => x.split("-").map(Number); const A = p
 const monthTag = d => MES3[Number(d.slice(5, 7)) - 1] + "/" + d.slice(0, 4);
 function openItems(days) {
   const td = today(), lim = addDaysIso(td, days == null ? 14 : days), out = [];
-  for (const t of store.tx) { if (!t.planned || t.card || t.date > lim) continue; out.push({ kind: "tx", id: t.id, type: t.type, date: t.date, cents: t.cents, title: t.desc || t.cat, sub: t.cat }); }
-  for (const i of invoices()) { if (i.paid || i.due > lim) continue; out.push({ kind: "fat", id: i.card.id + "|" + i.inv, type: "out", date: i.due, cents: i.total, title: "Fatura " + i.card.name + " · " + invLabel(i.inv), sub: i.close > td ? "ainda aberta, fecha " + fmtDate(i.close) : "fechada" }); }
+  for (const t of store.tx) { if (!t.planned || t.card || t.date > lim) continue; const f = famOf(t); out.push({ kind: "tx", id: t.id, type: t.type, date: t.date, cents: t.cents, title: t.desc || t.cat, sub: t.cat + (f && f.paid ? ` · parcial: ${brl(f.paid)} pagos de ${brl(f.total)}` : "") }); }
+  for (const i of invoices()) { if (i.paid || i.due > lim) continue; out.push({ kind: "fat", id: i.card.id + "|" + i.inv, type: "out", date: i.due, cents: i.rest, title: "Fatura " + i.card.name + " · " + invLabel(i.inv), sub: (i.close > td ? "ainda aberta, fecha " + fmtDate(i.close) : "fechada") + (i.partial ? ` · parcial: ${brl(i.paidCents)} pagos de ${brl(i.total)}` : "") }); }
   return out.sort((a, b) => a.date.localeCompare(b.date) || b.cents - a.cents);
 }
 function openRow(x) {
@@ -1075,7 +1088,7 @@ let calSel = "";
 function calItems(month) {
   const res = [];
   for (const t of store.tx) { if (!t.planned || t.card || !t.date.startsWith(month)) continue; res.push({ kind: "tx", id: t.id, type: t.type, date: t.date, cents: t.cents, title: t.desc || t.cat, sub: t.cat, open: true }); }
-  for (const i of invoices()) { if (!i.due.startsWith(month)) continue; res.push({ kind: "fat", id: i.card.id + "|" + i.inv, type: "out", date: i.due, cents: i.paid ? i.paidCents : i.total, title: "Fatura " + i.card.name + " · " + invLabel(i.inv), sub: i.paid ? "paga em " + fmtDate(i.paid) : "", open: !i.paid }); }
+  for (const i of invoices()) { if (!i.due.startsWith(month)) continue; res.push({ kind: "fat", id: i.card.id + "|" + i.inv, type: "out", date: i.due, cents: i.paid ? i.paidCents : i.rest, title: "Fatura " + i.card.name + " · " + invLabel(i.inv), sub: i.paid ? "paga em " + fmtDate(i.paid) : i.partial ? `parcial: ${brl(i.paidCents)} pagos de ${brl(i.total)}` : "", open: !i.paid }); }
   return res.sort((a, b) => a.date.localeCompare(b.date) || b.cents - a.cents);
 }
 function calCard() {
@@ -1198,7 +1211,7 @@ let rowX = "";
 function itemRow(t) {
   const late = t.planned && t.date < today();
   const multi = store.accounts.length > 1, open = rowX === t.id;
-  const tags = `${t.card && cardById(t.card) ? `<span class="tag cc">cartão ${esc(cardById(t.card).name)} · fatura ${invLabel(t.inv)}</span>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : ""}${(() => { const z = stOf(t, today()); return z && z.k !== "late" ? `<span class="tag st-${z.k}">${z.txt}</span>` : ""; })()}${t.ex ? `<span class="tag">exemplo</span>` : ""}`;
+  const tags = `${t.card && cardById(t.card) ? `<span class="tag cc">cartão ${esc(cardById(t.card).name)} · fatura ${invLabel(t.inv)}</span>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${t.pg ? (() => { const f = famOf(t); return `<span class="tag">${t.planned ? `parcial: ${brl(f.paid)} pagos de ${brl(f.total)}` : f.rest ? `parte de ${brl(f.total)} · falta ${brl(f.rest)}` : `parte de ${brl(f.total)}, quitado`}</span>`; })() : ""}${late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : ""}${(() => { const z = stOf(t, today()); return z && z.k !== "late" ? `<span class="tag st-${z.k}">${z.txt}</span>` : ""; })()}${t.ex ? `<span class="tag">exemplo</span>` : ""}`;
   const sk = (stOf(t, today()) || {}).k;
   return `<div class="item${sk ? " sb-" + (sk === "late" ? "late" : sk) : ""}">
       <button class="rowbtn" data-rx="${t.id}" aria-expanded="${open}" aria-label="Opções do lançamento"><div class="d">${esc(t.desc || t.cat)}</div>
@@ -1231,7 +1244,7 @@ function viewPlano(c) {
   const rows = catsOut().map((k, i) => { const lim = store.budgets[k] || 0, sp = c.byCat[k] || 0;
     return `<label>${esc(k)} <span class="muted" style="text-transform:none;letter-spacing:0">· gasto no mês: ${brl(sp)}</span><input id="b-${i}" inputmode="decimal" placeholder="Sem limite" autocomplete="off" value="${lim ? (lim / 100).toFixed(2).replace(".", ",") : ""}"></label>`; }).join("");
   const recs = store.recurring.map(r => `<div class="rec"><div><div class="d" style="font-weight:500">${esc(r.desc || r.cat)}</div><div class="m muted">${r.type === "in" ? "Receita" : "Despesa"} · ${esc(r.cat)} · todo dia ${r.day}${r.plan ? " · previsão" : ""} · desde ${fmtDate(r.start + "-01").slice(3)}</div></div><div class="a num ${r.type === "in" ? "pos" : "neg"}" style="text-align:right;font-weight:600;font-size:14px">${brl(r.cents)}</div><div class="acts"><button class="del ${armed === r.id ? "sure" : ""}" data-delrec="${r.id}" style="grid-column:auto">${armed === r.id ? "Toque para confirmar" : "Parar de repetir"}</button></div></div>`).join("");
-  const usage = id => store.tx.some(t => accOf(t) === id) || store.recurring.some(r => r.acc === id) || store.cards.some(c => c.acc === id) || store.bills.some(b => b.acc === id && b.paid);
+  const usage = id => store.tx.some(t => accOf(t) === id) || store.recurring.some(r => r.acc === id) || store.cards.some(c => c.acc === id) || store.bills.some(b => billPays(b).some(q => q.acc === id));
   const accs = store.accounts.map(a => `<div class="rec"><div><div class="d" style="font-weight:500">${esc(a.name)}</div><div class="m muted">${esc(a.type)} · saldo inicial ${brl(a.opening)}</div></div><div class="acts"><button class="del ${armed === a.id ? "sure" : ""}" data-delacc="${a.id}" style="grid-column:auto"${store.accounts.length < 2 || usage(a.id) ? " disabled" : ""}>${armed === a.id ? "Toque para confirmar" : usage(a.id) ? "Tem lançamentos" : "Remover"}</button></div></div>`).join("");
   return `<section class="card more"><h2>Contas</h2>
       <div class="muted">Cadastre de onde o dinheiro sai e onde ele entra: conta corrente, carteira, cartão. Ao lançar, você escolhe a conta, e o Resumo mostra o saldo de cada uma.</div>
@@ -1424,7 +1437,7 @@ function openSheet(type, pre = {}, editId = null) {
     if (!dueTouched) $("f-due").value = due0;
     if (!schedTouched) { sched = rec ? rec.sched !== false : true; pr("b-sched", sched); }
     if (!accTouched && c.id !== "__new") $("f-acc").value = accValid(cardById(c.id).acc);
-    info.textContent = `Entra na fatura de ${invLabel(inv)}: fecha em ${fmtDate(invClose(c, inv))} e vence em ${fmtDate(due0)}.` + (rec && rec.paid ? " Atenção: essa fatura já está marcada como paga." : "") + (rec && rec.acc ? ` Ela é paga pela conta ${accName(accValid(rec.acc))}.` : "");
+    info.textContent = `Entra na fatura de ${invLabel(inv)}: fecha em ${fmtDate(invClose(c, inv))} e vence em ${fmtDate(due0)}.` + (rec && billClosed(rec) ? " Atenção: essa fatura já está marcada como paga." : "") + (rec && rec.acc ? ` Ela é paga pela conta ${accName(accValid(rec.acc))}.` : "");
     const n = Number($("f-par").value || 1), cents = parseMoney($("f-val").value);
     if (!ed && n > 1 && cents > 0 && pi) { pi.style.display = ""; pi.textContent = `${n} parcelas de ${brl(Math.floor(cents / n))}${cents % n ? " (a primeira leva os centavos que sobram)" : ""}, cada uma na fatura do mês seguinte.`; }
   };
@@ -1505,8 +1518,9 @@ function openSheet(type, pre = {}, editId = null) {
     if (useCard) base.card = cardId;
     store.lastAcc = accId; if (useCard) store.lastCard = cardId;
     if (ed) {
-      const oldMonth = ed.date.slice(0, 7);
-      Object.assign(ed, { cents, desc: base.desc, cat, date, acc: accId, fixed: base.fixed, planned: base.planned, upd: ts });
+      const oldMonth = ed.date.slice(0, 7), oldCents = ed.cents, inFam = !!ed.pg && !ed.planned;
+      Object.assign(ed, { cents, desc: base.desc, cat, date, acc: accId, fixed: base.fixed, planned: inFam ? false : base.planned, upd: ts });
+      if (inFam) famAdjust(ed, oldCents - cents);
       if (useCard) { ed.card = cardId; ed.inv = invOf(card, date); touchBill(ed.inv, true); } else { delete ed.card; delete ed.inv; }
       if (recT && date.slice(0, 7) !== oldMonth) (recT.skip = recT.skip || []).push(oldMonth);
       if (recT && recAll) {
@@ -1548,16 +1562,20 @@ function parseMoney(s) {
   return isFinite(n) ? Math.round(n * 100) : 0;
 }
 
-let baixaId = null;
+let baixaId = null, baixaMode = "full";
 function openBaixa(id, cents) {
-  const t = store.tx.find(x => x.id === id); if (!t) return; baixaId = id; const v0 = cents > 0 ? cents : t.cents;
+  const t = store.tx.find(x => x.id === id); if (!t) return; baixaId = id; baixaMode = "full"; const v0 = cents > 0 ? cents : t.cents, fm = famOf(t), inn = t.type === "in";
   $("modal").innerHTML = `<div class="scrim" id="scrim"><form class="sheet" id="baixa" novalidate>
-    <h2>${t.type === "in" ? "Dar baixa: recebi" : "Dar baixa: paguei"}</h2><div class="muted">${esc(t.desc || t.cat)} · previsto para ${fmtDate(t.date)}</div>
-    <label>Valor ${t.type === "in" ? "recebido" : "pago"} (R$)<input class="amount" id="x-val" inputmode="decimal" value="${(v0 / 100).toFixed(2).replace(".", ",")}"></label>
+    <h2>${t.type === "in" ? "Dar baixa: recebi" : "Dar baixa: paguei"}</h2><div class="muted">${esc(t.desc || t.cat)} · previsto para ${fmtDate(t.date)}${fm && fm.paid ? ` · já ${inn ? "recebido" : "pago"} ${brl(fm.paid)} de ${brl(fm.total)}, falta ${brl(t.cents)}` : ` · valor ${brl(t.cents)}`}</div>
+    <div class="seg"><button type="button" id="x-full" aria-pressed="true">${inn ? "Recebi tudo" : "Paguei tudo"}</button><button type="button" id="x-part" aria-pressed="false">${inn ? "Recebimento parcial" : "Pagamento parcial"}</button></div>
+    <label>Valor ${inn ? "recebido" : "pago"} (R$)<input class="amount" id="x-val" inputmode="decimal" value="${(v0 / 100).toFixed(2).replace(".", ",")}"></label><div class="info" id="x-hint" style="display:none"></div>
     <div class="two"><label>Data<input type="date" id="x-date" value="${today()}"></label><label>${t.type === "in" ? "Entrou na conta" : "Saiu da conta"}<select id="x-acc">${accOptions(accOf(t))}</select></label></div>
     <div class="err" id="err"></div><button class="save" type="submit">Confirmar baixa</button><button class="ghost" type="button" id="cancel">Cancelar</button></form></div>`;
   $("cancel").onclick = () => { $("modal").innerHTML = ""; };
   $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
+  const hint = $("x-hint"), upd = () => { const v = parseMoney($("x-val").value); $("x-full").setAttribute("aria-pressed", baixaMode === "full"); $("x-part").setAttribute("aria-pressed", baixaMode === "part");
+    let tx = ""; if (v > 0) tx = baixaMode === "part" ? (v < t.cents ? `Depois deste ${inn ? "recebimento" : "pagamento"} ainda falta ${brl(t.cents - v)}, que continua em Contas em aberto.` : `Esse valor ${inn ? "completa o recebimento" : "quita a conta"}.`) : (v < t.cents ? `A conta fica quitada com o valor real de ${brl(v)}. Se foi só uma parte, toque em “${inn ? "Recebimento parcial" : "Pagamento parcial"}”.` : ""); hint.textContent = tx; hint.style.display = tx ? "" : "none"; };
+  $("x-full").onclick = () => { baixaMode = "full"; upd(); }; $("x-part").onclick = () => { baixaMode = "part"; upd(); }; $("x-val").addEventListener("input", upd); upd();
 }
 
 /* ---------- lançar por documento ---------- */
@@ -1761,9 +1779,13 @@ function cardsCard() {
   if (!store.cards.length) return "";
   const inv = invoices(), td = today();
   return `<section class="card"><h2>Cartões de crédito</h2>${store.cards.map(c => {
-    const open = inv.filter(i => i.card.id === c.id && !i.paid), first = open[0], tot = sum(open, i => i.total);
-    return `<div class="acc"><div><div class="d" style="font-weight:600">${esc(c.name)}</div><div class="m muted">${first ? `Próxima fatura: ${invLabel(first.inv)} · vence ${fmtDate(first.due)}${first.due < td ? " (vencida)" : ""}${first.total !== tot ? ` · total em aberto com parcelas futuras ${brl(tot)}` : ""}` : "Sem fatura em aberto"}${c.limit ? ` · limite ${brl(c.limit)}, usado ${pct(Math.min(1, tot / c.limit))}` : ""}</div></div><div class="num neg" style="font-weight:600">${first ? "−" + brl(first.total) : brl(0)}</div></div>`;
+    const open = inv.filter(i => i.card.id === c.id && !i.paid), first = open[0], tot = sum(open, i => i.rest);
+    return `<div class="acc"><div><div class="d" style="font-weight:600">${esc(c.name)}</div><div class="m muted">${first ? `Próxima fatura: ${invLabel(first.inv)} · vence ${fmtDate(first.due)}${first.due < td ? " (vencida)" : ""}${first.rest !== tot ? ` · total em aberto com parcelas futuras ${brl(tot)}` : ""}` : "Sem fatura em aberto"}${c.limit ? ` · limite ${brl(c.limit)}, usado ${pct(Math.min(1, tot / c.limit))}` : ""}</div></div><div class="num neg" style="font-weight:600">${first ? "−" + brl(first.rest) : brl(0)}</div></div>`;
   }).join("")}<div class="muted">As compras no cartão contam como despesa no mês da fatura (a compra feita depois do fechamento vai para o mês seguinte), e o dinheiro só sai da conta quando você paga a fatura.</div></section>`;
+}
+function payRow(k, q) {
+  const key = k + "|" + q.id, sure = armed === "bp:" + key;
+  return `<div class="rec"><div><div class="d" style="font-weight:500">Pagamento de ${brl(q.cents)}</div><div class="m muted">${fmtDate(q.date)} · saiu da conta ${esc(accName(accValid(q.acc)))}</div></div><div class="acts"><button class="ghost" data-bpedit="${key}" style="padding:4px 10px;font-size:13px">Editar</button><button class="del ${sure ? "sure" : ""}" data-bpdel="${key}" style="grid-column:auto">${sure ? "Toque para confirmar" : "Apagar"}</button></div></div>`;
 }
 function invCard() {
   if (!store.cards.length) return "";
@@ -1771,30 +1793,39 @@ function invCard() {
   const list = invoices().filter(i => i.due.startsWith(ym) || i.inv === ym || (!i.paid && ym === cur && i.due < td));
   const row = i => {
     const k = i.card.id + "|" + i.inv, late = !i.paid && i.due < td;
-    const st = i.paid ? `<span class="tag" style="color:var(--in);border-color:var(--in)">paga em ${fmtDate(i.paid)}</span>` : late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : i.sched ? `<span class="tag">agendada</span>` : `<span class="tag">sem agendamento</span>`;
+    const st = i.paid ? `<span class="tag" style="color:var(--in);border-color:var(--in)">paga em ${fmtDate(i.paid)}</span>` : i.partial ? `<span class="tag" style="color:var(--out);border-color:var(--out)">${late ? "vencida, " : ""}pago ${brl(i.paidCents)} · falta ${brl(i.rest)}</span>` : late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : i.sched ? `<span class="tag">agendada</span>` : `<span class="tag">sem agendamento</span>`;
     return `<div class="item"><div><div class="d">Fatura ${esc(i.card.name)} · ${invLabel(i.inv)}</div><div class="m">fecha ${fmtDate(i.close)} · vence ${fmtDate(i.due)} · paga pela conta ${esc(accName(i.acc))}${st}${i.paid && i.paidCents !== i.total ? ` · lançado ${brl(i.total)}` : ""}</div></div>
-      <div class="a num neg">−${brl(i.paid ? i.paidCents : i.total)}</div>
-      <div class="acts">${i.paid ? `<button class="ghost" data-bundo="${k}" style="padding:4px 10px;font-size:13px">Desfazer pagamento</button>` : `<button class="ghost" data-bpay="${k}" style="padding:4px 10px;font-size:13px">Pagar fatura</button>`}<button class="ghost" data-badj="${k}" style="padding:4px 10px;font-size:13px">Ajustar</button><button class="ghost" data-bexp="${k}" style="padding:4px 10px;font-size:13px">${expInv === k ? "Ocultar" : "Ver"} compras</button></div>
+      <div class="a num neg">−${brl(i.paid ? i.paidCents : i.rest)}</div>
+      <div class="acts">${i.paid ? `<button class="ghost" data-bundo="${k}" style="padding:4px 10px;font-size:13px">Desfazer pagamento</button>` : `<button class="ghost" data-bpay="${k}" style="padding:4px 10px;font-size:13px">${i.partial ? "Pagar mais" : "Pagar fatura"}</button>`}<button class="ghost" data-badj="${k}" style="padding:4px 10px;font-size:13px">Ajustar</button><button class="ghost" data-bexp="${k}" style="padding:4px 10px;font-size:13px">${expInv === k ? "Ocultar" : "Ver"} compras</button></div>
+      ${i.pays.length && (i.partial || i.pays.length > 1) ? `<div style="grid-column:1/-1"><div class="muted" style="margin:4px 0">Pagamentos desta fatura (${i.pays.length}): pago ${brl(i.paidCents)} de ${brl(i.total)}</div>${i.pays.map(q => payRow(k, q)).join("")}</div>` : ""}
       ${expInv === k ? `<div style="grid-column:1/-1">${[...i.tx].sort((a, b) => a.date.localeCompare(b.date)).map(itemRow).join("") || `<div class="empty">Sem compras lançadas.</div>`}</div>` : ""}</div>`;
   };
   return `<section class="card"><h2>Faturas dos cartões</h2>${list.length ? `<div class="list">${list.map(row).join("")}</div>` : `<div class="empty">Nenhuma fatura vence neste mês.</div>`}<div class="muted">Ao pagar a fatura, o valor sai do saldo da conta escolhida. Em “Ajustar” você muda vencimento, conta e agendamento.</div></section>`;
 }
-function openBill(mode, k) {
+let bpMode = "full";
+function openBill(mode, k, payId) {
   const [cid, inv] = k.split("|"), i = invoices().find(x => x.card.id === cid && x.inv === inv); if (!i) return;
-  billCtx = { cid, inv }; const pay = mode === "pay";
+  billCtx = { cid, inv, payId: payId || "" }; const pay = mode === "pay";
+  const ep = payId ? i.pays.find(q => q.id === payId) : null, rest0 = Math.max(0, i.total - i.paidCents + (ep ? ep.cents : 0)), v0 = ep ? ep.cents : (rest0 || i.total); bpMode = "full";
   $("modal").innerHTML = `<div class="scrim" id="scrim"><form class="sheet" id="${pay ? "billPay" : "billAdj"}" novalidate>
-    <h2>${pay ? "Pagar fatura" : "Ajustar fatura"}</h2><div class="muted">${esc(i.card.name)} · ${invLabel(inv)} · total lançado ${brl(i.total)}</div>
-    ${pay ? `<label>Valor pago (R$)<input class="amount" id="bp-val" inputmode="decimal" value="${(i.total / 100).toFixed(2).replace(".", ",")}"></label>
-      <div class="two"><label>Data do pagamento<input type="date" id="bp-date" value="${today()}"></label><label>Sai da conta<select id="bp-acc">${accOptions(i.acc)}</select></label></div>
-      <div class="muted">O valor sai do saldo da conta na data do pagamento. Se pagou só uma parte, informe o valor real.</div>`
+    <h2>${pay ? (ep ? "Editar pagamento" : "Pagar fatura") : "Ajustar fatura"}</h2><div class="muted">${esc(i.card.name)} · ${invLabel(inv)} · total lançado ${brl(i.total)}${i.paidCents && !ep ? ` · já pago ${brl(i.paidCents)} · falta ${brl(i.rest)}` : ""}</div>
+    ${pay ? `${ep ? "" : `<div class="seg"><button type="button" id="bp-full" aria-pressed="true">Quitei a fatura</button><button type="button" id="bp-part" aria-pressed="false">Pagamento parcial</button></div>`}<label>Valor pago (R$)<input class="amount" id="bp-val" inputmode="decimal" value="${(v0 / 100).toFixed(2).replace(".", ",")}"></label><div class="info" id="bp-hint" style="display:none"></div>
+      <div class="two"><label>Data do pagamento<input type="date" id="bp-date" value="${today()}"></label><label>Sai da conta<select id="bp-acc">${accOptions(ep ? accValid(ep.acc) : i.acc)}</select></label></div>
+      <div class="muted">O valor sai do saldo da conta na data do pagamento. Dá para pagar a fatura em várias vezes: escolha “Pagamento parcial” e o que falta continua em aberto.</div>`
     : `<label>Vencimento<input type="date" id="bp-due" value="${i.due}"></label><label>Paga pela conta<select id="bp-acc">${accOptions(i.acc)}</select></label>
       <button type="button" class="toggle" id="bp-sched" aria-pressed="${i.sched}">Agendar o pagamento (entra nos avisos de vencimento)</button>`}
     <div class="err" id="err"></div><button class="save" type="submit">${pay ? "Confirmar pagamento" : "Salvar"}</button><button class="ghost" type="button" id="cancel">Cancelar</button></form></div>`;
   $("cancel").onclick = () => { $("modal").innerHTML = ""; };
   $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
+  if (pay) {
+    let touched = false; const hint = $("bp-hint"), setM = (m, t) => { bpMode = m; if (t) touched = true; if ($("bp-full")) { $("bp-full").setAttribute("aria-pressed", m === "full"); $("bp-part").setAttribute("aria-pressed", m === "part"); } };
+    const upd = () => { const v = parseMoney($("bp-val").value); if (ep) { hint.style.display = "none"; return; } if (!touched && v > 0 && v < rest0) setM("part", false); else if (!touched && v >= rest0) setM("full", false);
+      let tx = ""; if (v > 0) tx = bpMode === "part" ? (v < rest0 ? `Depois deste pagamento falta ${brl(rest0 - v)}. A fatura continua em aberto.` : "Esse valor quita a fatura.") : (v < rest0 ? `A fatura vai ficar como paga com ${brl(v)}, ${brl(rest0 - v)} a menos que o total. Se foi só uma parte, toque em “Pagamento parcial”.` : ""); hint.textContent = tx; hint.style.display = tx ? "" : "none"; };
+    $("bp-val").addEventListener("input", upd); if ($("bp-full")) { $("bp-full").onclick = () => { setM("full", true); upd(); }; $("bp-part").onclick = () => { setM("part", true); upd(); }; } upd();
+  }
   if (!pay) $("bp-sched").onclick = () => { $("bp-sched").setAttribute("aria-pressed", $("bp-sched").getAttribute("aria-pressed") !== "true"); };
 }
-const cardUsed = id => store.tx.some(t => t.card === id) || store.recurring.some(r => r.card === id) || store.bills.some(b => b.card === id && b.paid);
+const cardUsed = id => store.tx.some(t => t.card === id) || store.recurring.some(r => r.card === id) || store.bills.some(b => b.card === id && billPays(b).length > 0);
 const catUsed = (ty, k) => store.tx.some(t => t.type === ty && t.cat === k) || store.recurring.some(r => r.type === ty && r.cat === k);
 function cardsPlano() {
   const cl = store.cards.map(c => `<div class="rec"><div><div class="d" style="font-weight:500">${esc(c.name)}</div><div class="m muted">fecha dia ${c.close} · vence dia ${c.due} · paga pela conta ${esc(accName(accValid(c.acc)))}${c.limit ? " · limite " + brl(c.limit) : ""}</div></div><div class="acts"><button class="ghost" data-editcard="${c.id}" style="padding:4px 10px;font-size:13px">Editar</button><button class="del ${armed === c.id ? "sure" : ""}" data-delcard="${c.id}" style="grid-column:auto"${cardUsed(c.id) ? " disabled" : ""}>${armed === c.id ? "Toque para confirmar" : cardUsed(c.id) ? "Tem lançamentos" : "Remover"}</button></div></div>`).join("");
@@ -1821,7 +1852,13 @@ function cardClick(t) {
   if (d.bexp) { expInv = expInv === d.bexp ? "" : d.bexp; render(); return true; }
   if (d.bpay) { openBill("pay", d.bpay); return true; }
   if (d.badj) { openBill("adj", d.badj); return true; }
-  if (d.bundo) { const [c, i] = d.bundo.split("|"); ensureBill(c, i, { paid: "", paidCents: 0 }); save(); flash = "Pagamento da fatura desfeito."; render(); return true; }
+  if (d.bundo) { const [c, i] = d.bundo.split("|"), b = billRec(c, i); if (b) { billPaysEdit(b); b.pays = []; b.closed = false; b.upd = Date.now(); } save(); flash = "Pagamento da fatura desfeito."; render(); return true; }
+  if (d.bpedit) { const [c, i, q] = d.bpedit.split("|"); openBill("pay", c + "|" + i, q); return true; }
+  if (d.bpdel) {
+    if (armed === "bp:" + d.bpdel) { const [c, i, q] = d.bpdel.split("|"), b = billRec(c, i); if (b) { const pl = billPaysEdit(b); b.pays = pl.filter(x => x.id !== q); b.closed = false; b.upd = Date.now(); } armed = null; save(); flash = "Pagamento apagado. O valor voltou para o saldo e a fatura mostra o que falta."; }
+    else armed = "bp:" + d.bpdel;
+    render(); return true;
+  }
   if (d.editcard) {
     const c = cardById(d.editcard); if (!c) return true;
     $("c-id").value = c.id; $("c-name").value = c.name; $("c-close").value = c.close; $("c-due").value = c.due; $("c-acc").value = accValid(c.acc); $("c-limit").value = c.limit ? (c.limit / 100).toFixed(2).replace(".", ",") : "";
@@ -1841,7 +1878,11 @@ function cardClick(t) {
 async function cardSubmit(id) {
   if (id === "billPay") {
     const v = parseMoney($("bp-val").value), dt = $("bp-date").value; if (!v || !dt) { $("err").textContent = "Informe o valor e a data."; return true; }
-    const acc = $("bp-acc").value; ensureBill(billCtx.cid, billCtx.inv, { paid: dt, paidCents: v, acc }); store.lastAcc = acc; save(); $("modal").innerHTML = ""; flash = "Fatura paga. O valor saiu do saldo da conta."; render(); return true;
+    const acc = $("bp-acc").value, b = ensureBill(billCtx.cid, billCtx.inv, { acc }), pl = billPaysEdit(b);
+    if (billCtx.payId) { const q = pl.find(x => x.id === billCtx.payId); if (q) Object.assign(q, { cents: v, date: dt, acc }); } else { pl.push({ id: uid(), date: dt, cents: v, acc }); b.closed = bpMode === "full"; }
+    b.upd = Date.now(); store.lastAcc = acc; save(); $("modal").innerHTML = "";
+    const i2 = invoices().find(x => x.card.id === billCtx.cid && x.inv === billCtx.inv);
+    flash = billCtx.payId ? "Pagamento atualizado." : i2 && i2.paid ? "Fatura paga. O valor saiu do saldo da conta." : `Pagamento parcial registrado. O valor saiu do saldo da conta e a fatura ainda tem ${brl(i2 ? i2.rest : 0)} em aberto.`; render(); return true;
   }
   if (id === "billAdj") {
     const due = $("bp-due").value; if (!due) { $("err").textContent = "Informe o vencimento."; return true; }
@@ -1931,8 +1972,16 @@ document.addEventListener("submit", async e => {
   } else if (id === "baixa") {
     const t = store.tx.find(x => x.id === baixaId), v = parseMoney($("x-val").value), d = $("x-date").value;
     if (!t || !v || !d) { $("err").textContent = "Informe o valor e a data."; return; }
-    t.due = t.date; t.upd = Date.now(); t.date = d; t.cents = v; t.acc = $("x-acc").value; t.planned = false; store.lastAcc = t.acc;
-    save(); ym = d.slice(0, 7); $("modal").innerHTML = ""; flash = "Baixa registrada. O valor já conta no saldo."; render();
+    const acc = $("x-acc").value, now = Date.now();
+    if (baixaMode === "part" && v < t.cents) {
+      const pg = t.pg || (t.pg = t.id); t.total = t.total || t.cents;
+      store.tx.push({ id: uid(), date: d, due: t.date, type: t.type, cat: t.cat, desc: t.desc, cents: v, fixed: t.fixed, acc, planned: false, pg, total: t.total, upd: now });
+      t.cents -= v; t.upd = now; store.lastAcc = acc;
+      save(); ym = d.slice(0, 7); $("modal").innerHTML = ""; flash = `${t.type === "in" ? "Recebimento" : "Pagamento"} parcial de ${brl(v)} registrado e já conta no saldo. Ainda falta ${brl(t.cents)}.`; render();
+    } else {
+      t.due = t.date; t.upd = now; t.date = d; t.cents = v; t.acc = acc; t.planned = false; store.lastAcc = t.acc;
+      save(); ym = d.slice(0, 7); $("modal").innerHTML = ""; flash = "Baixa registrada. O valor já conta no saldo."; render();
+    }
   } else if (id === "accForm") {
     const name = $("a-name").value.trim(); if (!name) { $("accerr").textContent = "Dê um nome para a conta."; return; }
     if (store.accounts.some(a => a.name.toLowerCase() === name.toLowerCase())) { $("accerr").textContent = "Já existe uma conta com esse nome."; return; }
@@ -2030,11 +2079,11 @@ function missingBills(td) {
 function alertList() {
   const td = today(), dis = LSG("lf.dis", {}), crit = [], info = [];
   const liquid = sum(accBalances(ym).filter(r => !isCard(r.a)), r => r.bal);
-  const due3 = sum(store.tx.filter(t => t.planned && t.type === "out" && t.date <= addDaysIso(td, 3)), t => t.cents) + sum(dueSoon(3), i => i.total);
+  const due3 = sum(store.tx.filter(t => t.planned && t.type === "out" && t.date <= addDaysIso(td, 3)), t => t.cents) + sum(dueSoon(3), i => i.rest);
   if (due3 > 0 && due3 > liquid) crit.push({ key: "neg3:" + td, cls: "bad", text: `Risco de saldo negativo: as contas previstas até ${fmtDate(addDaysIso(td, 3))} somam ${brl(due3)} e o saldo disponível é ${liquid < 0 ? "−" : ""}${brl(Math.abs(liquid))}.`, acts: [["Ver contas", "go:lanc"], ["Resgatar da caixinha", "go:metas"]] });
   const monthStart = td.slice(0, 7) + "-01", oldOpen = openItems(-1).filter(x => x.date < monthStart && x.type === "out");
   if (oldOpen.length) { const o = oldOpen[0]; crit.push({ key: "old:" + td, cls: "bad", text: `Atenção: ${oldOpen.length} conta${oldOpen.length > 1 ? "s" : ""} de mês anterior ainda em aberto, somando ${brl(sum(oldOpen, x => x.cents))}. A mais antiga: ${o.title}, venceu em ${fmtDate(o.date)} (${brl(o.cents)}).`, acts: [[o.kind === "fat" ? "Pagar fatura" : "Dar baixa", (o.kind === "fat" ? "bpay:" : "baixa:") + o.id]] }); }
-  dueSoon(3).filter(i => i.due >= monthStart).forEach(i => crit.push({ key: "fat:" + i.card.id + ":" + i.inv + ":" + td, cls: i.due < td ? "bad" : "", text: i.due < td ? `A fatura do ${i.card.name} (${invLabel(i.inv)}) venceu em ${fmtDate(i.due)}: ${brl(i.total)}.` : `A fatura do ${i.card.name} (${invLabel(i.inv)}) vence ${i.due === td ? "hoje" : "em " + fmtDate(i.due)}: ${brl(i.total)}. Ela sai da conta ${accName(i.acc)}.`, acts: [["Ver faturas", "go:lanc"], ["Ok", "dis:fat:" + i.card.id + ":" + i.inv + ":" + td]] }));
+  dueSoon(3).filter(i => i.due >= monthStart).forEach(i => crit.push({ key: "fat:" + i.card.id + ":" + i.inv + ":" + td, cls: i.due < td ? "bad" : "", text: i.due < td ? `A fatura do ${i.card.name} (${invLabel(i.inv)}) venceu em ${fmtDate(i.due)}: ${brl(i.rest)}${i.partial ? " (falta pagar)" : ""}.` : `A fatura do ${i.card.name} (${invLabel(i.inv)}) vence ${i.due === td ? "hoje" : "em " + fmtDate(i.due)}: ${brl(i.rest)}${i.partial ? " (falta pagar)" : ""}. Ela sai da conta ${accName(i.acc)}.`, acts: [["Ver faturas", "go:lanc"], ["Ok", "dis:fat:" + i.card.id + ":" + i.inv + ":" + td]] }));
   const fut = store.tx.filter(t => !t.planned && !t.card && !t.ex && !t.recId && t.date > td).sort((x, y) => x.date.localeCompare(y.date));
   if (fut.length) { const f = fut[0], n = fut.length; crit.push({ key: "futpaid:" + td.slice(0, 7) + ":" + n + ":" + sum(fut, t => t.cents), cls: "", text: `${n === 1 ? "1 lançamento tem" : n + " lançamentos têm"} data futura e já ${n === 1 ? "conta" : "contam"} como ${n === 1 ? "pago" : "pagos"} (${brl(sum(fut, t => t.cents))}), por exemplo ${f.desc || f.cat} em ${fmtDate(f.date)}. Se ainda não pagou, programe: fica pendente em Contas em aberto e você dá baixa no dia.`, acts: [[n === 1 ? "Programar" : "Programar todos", "futprog:all"], ["Já está pago", "dis:futpaid:" + td.slice(0, 7) + ":" + n + ":" + sum(fut, t => t.cents)]] }); }
   if (store.cards.length) {
@@ -2314,7 +2363,7 @@ document.addEventListener("click", e => {
   else if (t.dataset.tab) { tab = t.dataset.tab; flash = ""; render(); }
   else if (t.dataset.m) { ym = shift(ym, Number(t.dataset.m)); armed = null; render(); }
   else if (t.dataset.del) {
-    if (armed === t.dataset.del) { const gone = store.tx.find(x => x.id === armed); if (gone && gone.recId) { const r = store.recurring.find(z => z.id === gone.recId); if (r) (r.skip = r.skip || []).push(gone.date.slice(0, 7)); } (store.del = store.del || []).push(armed); { const tr = store.cxmov.filter(m => m.tx === armed); tr.forEach(m => store.del.push(m.id)); store.cxmov = store.cxmov.filter(m => m.tx !== armed); } store.tx = store.tx.filter(x => x.id !== armed); armed = null; if (!store.tx.some(x => x.ex)) store.example = false; save(); }
+    if (armed === t.dataset.del) { const gone = store.tx.find(x => x.id === armed); if (gone && gone.recId) { const r = store.recurring.find(z => z.id === gone.recId); if (r) (r.skip = r.skip || []).push(gone.date.slice(0, 7)); } (store.del = store.del || []).push(armed); { const tr = store.cxmov.filter(m => m.tx === armed); tr.forEach(m => store.del.push(m.id)); store.cxmov = store.cxmov.filter(m => m.tx !== armed); } if (gone && gone.pg && !gone.planned) famAdjust(gone, gone.cents); store.tx = store.tx.filter(x => x.id !== armed); armed = null; if (!store.tx.some(x => x.ex)) store.example = false; save(); }
     else armed = t.dataset.del;
     render();
   }
