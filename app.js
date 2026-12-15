@@ -757,8 +757,27 @@ function calc(month) {
     if (t.type === "in") inc += t.cents;
     else { out += t.cents; if (t.fixed) fixed += t.cents; byCat[t.cat] = (byCat[t.cat] || 0) + t.cents; }
   }
+  const adv = advPays(month);
+  for (const a of adv) {
+    if (a.kind === "pay") { out += a.cents; byCat["Fatura de cartão (pago antes)"] = (byCat["Fatura de cartão (pago antes)"] || 0) + a.cents; }
+    else { out = Math.max(0, out - a.cents); for (const t of a.tx) if (byCat[t.cat]) byCat[t.cat] = Math.max(0, byCat[t.cat] - Math.round(t.cents * a.f)); }
+  }
   const pOut = sum(planned.filter(t => t.type === "out"), t => t.cents), pIn = sum(planned.filter(t => t.type === "in"), t => t.cents);
-  return { tx, planned, inc, out, fixed, bal: inc - out, byCat, pOut, pIn };
+  return { tx, planned, inc, out, fixed, bal: inc - out, byCat, pOut, pIn, adv };
+}
+/* pagamento de fatura feito ANTES do mês da fatura: o dinheiro sai no mês em que foi pago e a fatura do mês seguinte fica menor */
+function advPays(month) {
+  const res = [];
+  for (const i of invoices()) {
+    let left = i.total;
+    for (const q of i.pays) {
+      const pm = (q.date || "").slice(0, 7); if (!pm || pm >= i.inv || left <= 0) continue;
+      const c = Math.min(q.cents || 0, left); left -= c; if (c <= 0) continue;
+      if (pm === month) res.push({ kind: "pay", cents: c, card: i.card.name, inv: i.inv });
+      if (i.inv === month) res.push({ kind: "red", cents: c, card: i.card.name, inv: i.inv, f: c / i.total, tx: i.tx.filter(t => t.type === "out" && !t.planned) });
+    }
+  }
+  return res;
 }
 /* previsão de um mês: o que já foi lançado, o que está programado e o que ainda vai se repetir */
 function monthFc(m) {
@@ -1355,6 +1374,8 @@ function render() {
     <div class="balance"><div class="in">
       <div class="head"><div style="min-width:0"><div class="label">Saldo do mês</div><div class="big num ${c.bal < 0 ? "neg" : ""}">${c.bal < 0 ? "−" : ""}${brl(Math.abs(c.bal))}</div></div>${ring(rate)}</div>
       <div class="split"><div><div class="label">Receitas</div><div class="v num pos">${brl(c.inc)}</div></div><div><div class="label">Despesas</div><div class="v num neg">${brl(c.out)}</div></div></div>
+      ${c.adv.filter(a => a.kind === "pay").length ? `<div class="muted" style="margin-top:8px">Inclui <b class="num">${brl(sum(c.adv.filter(a => a.kind === "pay"), a => a.cents))}</b> pagos antes do vencimento de fatura(s) de ${[...new Set(c.adv.filter(a => a.kind === "pay").map(a => a.card + " " + invLabel(a.inv)))].join(", ")}. Esse valor já foi descontado da fatura.</div>` : ""}
+      ${c.adv.filter(a => a.kind === "red").length ? `<div class="muted" style="margin-top:8px">A fatura de ${[...new Set(c.adv.filter(a => a.kind === "red").map(a => a.card + " " + invLabel(a.inv)))].join(", ")} já foi reduzida em <b class="num">${brl(sum(c.adv.filter(a => a.kind === "red"), a => a.cents))}</b> por pagamento antecipado.</div>` : ""}
       ${cardOutM ? `<div class="muted" style="margin-top:8px">Inclui <b class="num">${brl(cardOutM)}</b> de compras no cartão (fatura${cardInvs.length > 1 ? "s" : ""} de ${cardInvs.map(invLabel).join(", ")}).</div>` : ""}
       ${fc3()}
     </div></div>
@@ -1882,7 +1903,7 @@ async function cardSubmit(id) {
     if (billCtx.payId) { const q = pl.find(x => x.id === billCtx.payId); if (q) Object.assign(q, { cents: v, date: dt, acc }); } else { pl.push({ id: uid(), date: dt, cents: v, acc }); b.closed = bpMode === "full"; }
     b.upd = Date.now(); store.lastAcc = acc; save(); $("modal").innerHTML = "";
     const i2 = invoices().find(x => x.card.id === billCtx.cid && x.inv === billCtx.inv);
-    flash = billCtx.payId ? "Pagamento atualizado." : i2 && i2.paid ? "Fatura paga. O valor saiu do saldo da conta." : `Pagamento parcial registrado. O valor saiu do saldo da conta e a fatura ainda tem ${brl(i2 ? i2.rest : 0)} em aberto.`; render(); return true;
+    const early = dt.slice(0, 7) < billCtx.inv; flash = billCtx.payId ? "Pagamento atualizado." : early ? `Pagamento registrado: saiu do saldo da conta e do saldo de ${monthLabel(dt.slice(0, 7))}. A fatura de ${invLabel(billCtx.inv)} ${i2 && i2.paid ? "ficou quitada." : "agora tem " + brl(i2 ? i2.rest : 0) + " em aberto."}` : i2 && i2.paid ? "Fatura paga. O valor saiu do saldo da conta." : `Pagamento parcial registrado. O valor saiu do saldo da conta e a fatura ainda tem ${brl(i2 ? i2.rest : 0)} em aberto.`; render(); return true;
   }
   if (id === "billAdj") {
     const due = $("bp-due").value; if (!due) { $("err").textContent = "Informe o vencimento."; return true; }
