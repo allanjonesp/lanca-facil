@@ -1,4 +1,4 @@
-const APP_VER = "15";
+const APP_VER = "16";
 /* Lança Fácil: código do app. Fica em arquivo separado para a política de segurança (CSP) bloquear script injetado. */
 /* contra clickjacking: o app não deve rodar dentro de outra página */
 if (window.top !== window.self) { try { window.top.location = window.self.location.href; } catch (_) {} document.documentElement.innerHTML = ""; throw new Error("app bloqueado dentro de moldura"); }
