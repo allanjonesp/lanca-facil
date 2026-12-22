@@ -1,4 +1,4 @@
-const APP_VER = "17";
+const APP_VER = "18";
 /* Lança Fácil: código do app. Fica em arquivo separado para a política de segurança (CSP) bloquear script injetado. */
 /* contra clickjacking: o app não deve rodar dentro de outra página */
 if (window.top !== window.self) { try { window.top.location = window.self.location.href; } catch (_) {} document.documentElement.innerHTML = ""; throw new Error("app bloqueado dentro de moldura"); }
@@ -925,7 +925,7 @@ function lockView() {
 }
 
 function topbar() {
-  return `<div class="top2"><div><h1>Lança Fácil</h1>${CLOUD ? `<div class="sync" id="sync">${esc(syncState)}</div>` : ""}</div><div class="tbtns">${SR ? `<button class="iconbtn" data-x="vmic" aria-label="Lançar por voz">${ICON_MIC}</button>` : ""}<button class="iconbtn" data-x="hide" aria-label="${HIDE ? "Mostrar valores" : "Esconder valores"}">${HIDE ? ICON_EYE_OFF : ICON_EYE}</button>${(key || (CLOUD && hasPin())) ? `<button class="iconbtn" data-act="lock" aria-label="Bloquear o app">${LOCK_ICON}</button>` : ""}</div></div>
+  return `<div class="top2"><div><h1>Lança Fácil</h1>${CLOUD ? `<div class="sync" id="sync">${esc(syncState)}</div>` : ""}</div><div class="tbtns"><button class="iconbtn" data-x="vtype" aria-label="Digitar um lançamento ou uma pergunta">${ICON_KB}</button>${SR ? `<button class="iconbtn" data-x="vmic" aria-label="Lançar por voz">${ICON_MIC}</button>` : ""}<button class="iconbtn" data-x="hide" aria-label="${HIDE ? "Mostrar valores" : "Esconder valores"}">${HIDE ? ICON_EYE_OFF : ICON_EYE}</button>${(key || (CLOUD && hasPin())) ? `<button class="iconbtn" data-act="lock" aria-label="Bloquear o app">${LOCK_ICON}</button>` : ""}</div></div>
     <div class="monthrow"><button data-m="-1" aria-label="Mês anterior">‹</button><span>${monthLabel(ym)}</span><button data-m="1" aria-label="Próximo mês">›</button></div>`;
 }
 
@@ -2024,6 +2024,7 @@ const LSG = (k, d) => { try { const v = localStorage.getItem(k); return v == nul
 const LSS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
 const ICON_EYE = `<svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
 const ICON_EYE_OFF = `<svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.1A9.8 9.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.3 6.4C3.6 8.2 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 4.2-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>`;
+const ICON_KB = `<svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>`;
 const ICON_MIC = `<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`;
 const addDaysIso = (iso, k) => { const [y, m, d] = iso.split("-").map(Number), t = new Date(y, m - 1, d + k); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
 const normDesc = s => (s || "").toLowerCase().replace(/\(\d+\/\d+\)/g, "").replace(/\d+/g, "").replace(/\s+/g, " ").trim();
@@ -2246,6 +2247,7 @@ function vqRender() {
   if (vqUndo) { el.innerHTML = `<div class="vcard"><div>${esc(vqUndo.msg)}</div><div class="acts"><button class="ghost" data-x="vundo">Desfazer</button></div></div>`; return; }
   if (!vq) { el.innerHTML = ""; return; }
   if (vq.ans) { el.innerHTML = vqAnswerHtml(vq.ans); return; }
+  if (vq.typing) { el.innerHTML = `<div class="vcard"><div><b>Digite o lançamento ou a pergunta</b></div><form id="vTxt" class="inline" novalidate><input id="v-txt" placeholder="gastei 45 no mercado no Pix" autocomplete="off" enterkeyhint="send" aria-label="Lançamento ou pergunta"><button class="save" type="submit">Enviar</button></form><div class="muted">Exemplos: “gastei 45 reais no mercado no Pix” ou “quanto gastei de gasolina este mês?”</div><div class="acts"><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`; const i = $("v-txt"); if (i) setTimeout(() => i.focus(), 50); return; }
   if (vq.listening) { el.innerHTML = `<div class="vcard"><div>Ouvindo… fale agora. Ex.: "gastei 45 reais no mercado no Pix" ou "quanto gastei de gasolina este mês?".</div><div class="acts"><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`; return; }
   const p = vq.p;
   if (!p.cents) { el.innerHTML = `<div class="vcard"><div>Não entendi o valor. <b>Qual foi o valor?</b></div><form id="vVal" class="inline" novalidate><input id="v-val" inputmode="decimal" placeholder="0,00" autocomplete="off"><button class="save" type="submit">OK</button></form><div class="acts"><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`; setTimeout(() => $("v-val") && $("v-val").focus(), 50); return; }
@@ -2350,6 +2352,7 @@ function xClick(t) {
   const [k, a, b] = x.split(":");
   if (k === "hide") { HIDE = !HIDE; try { localStorage.setItem("lf.hide", HIDE ? "1" : "0"); } catch (_) {} render(); return true; }
   if (k === "vmic") { vqStart(); return true; }
+  if (k === "vtype") { clearInterval(vqT); clearTimeout(vqUndoT); vqUndo = null; vq = { typing: true }; vqRender(); return true; }
   if (k === "plan") { planOpen(); return true; }
   if (k === "copypix") { const c = assin && assin.pix_chave; if (c && navigator.clipboard) navigator.clipboard.writeText(c).then(() => { t.textContent = "Chave copiada"; }, () => {}); return true; }
   if (k === "chk") { t.disabled = true; t.textContent = "Verificando…"; assinAt = 0; assinLoad().then(() => { if (assinBlocked()) { authMsg = "Ainda não consta o pagamento. Se já pagou, envie o comprovante e aguarde a liberação."; mode = "paywall"; } else { authMsg = ""; mode = "app"; startIdle(); } render(); }); return true; }
@@ -2413,6 +2416,7 @@ async function xSubmit(id) {
     catch (x) { er.textContent = "Não salvou: " + ((x && x.message) || "tente de novo"); }
     return true;
   }
+  if (id === "vTxt") { const t = $("v-txt").value.trim(); if (t) vqGot(t); return true; }
   if (id === "vVal") { const c = parseMoney($("v-val").value); if (c > 0) { vq.p.cents = c; vqRender(); } return true; }
   return false;
 }
