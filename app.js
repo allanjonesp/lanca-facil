@@ -1,4 +1,4 @@
-const APP_VER = "16";
+const APP_VER = "17";
 /* Lança Fácil: código do app. Fica em arquivo separado para a política de segurança (CSP) bloquear script injetado. */
 /* contra clickjacking: o app não deve rodar dentro de outra página */
 if (window.top !== window.self) { try { window.top.location = window.self.location.href; } catch (_) {} document.documentElement.innerHTML = ""; throw new Error("app bloqueado dentro de moldura"); }
@@ -2197,11 +2197,56 @@ function addPurchase(p) {
   store.lastAcc = p.acc;
   return ids;
 }
+/* ----- pergunta por voz: "quanto gastei de gasolina este mês?" ----- */
+const SYN = [["gasolina", "combustivel", "etanol", "alcool", "diesel", "abastecimento", "abasteci", "posto", "gnv"], ["mercado", "supermercado", "feira", "padaria"], ["uber", "99", "corrida", "app"], ["farmacia", "remedio", "remedios", "drogaria"], ["restaurante", "lanche", "ifood", "comida", "pizza"]];
+const MESES = ["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const Q_STOP = new Set("quanto quantos quanta eu foi foram gastei gasto gastos gastou paguei pago pagos recebi recebido ganhei de do da dos das no na nos nas em com para pra por com mes meses esse este essa esta neste nesta atual passado ultimo hoje ontem semana ano o a os as um uma que qual total valor reais real ja tudo ao aos me diz diga fala fale mostra mostre e foi deu custou ate agora so apenas nesse nessa nesses desse dessa deste desta num numa durante dentro".split(" "));
+function isQuery(txt) {
+  const s = normTxt(txt);
+  return !/\d/.test(s) && (/\bquanto\b/.test(s) || /\bqual\b.*\b(gasto|total|valor)\b/.test(s) || /\b(total|soma|resumo) (de|do|da|com|dos|das)\b/.test(s));
+}
+function qPeriod(s) {
+  const td = today(), cur = td.slice(0, 7), y = td.slice(0, 4);
+  if (/\bhoje\b/.test(s)) return { from: td, to: td, label: "hoje" };
+  if (/\bontem\b/.test(s)) { const d = addDaysIso(td, -1); return { from: d, to: d, label: "ontem" }; }
+  if (/\bsemana\b/.test(s)) { const dow = (nowD().getDay() + 6) % 7, from = addDaysIso(td, -dow); return { from, to: td, label: "nesta semana" }; }
+  if (/\b(este|esse|neste|nesse) ano\b|\bano todo\b/.test(s)) return { from: y + "-01-01", to: y + "-12-31", label: "em " + y };
+  if (/\bmes passado\b|\bultimo mes\b/.test(s)) { const m = shift(cur, -1); return { from: m + "-01", to: m + "-31", label: "em " + monthLabel(m).toLowerCase() }; }
+  const mi = MESES.findIndex(n => new RegExp("\\b" + n + "\\b").test(s));
+  if (mi >= 0) { const yy = mi + 1 > Number(td.slice(5, 7)) ? String(Number(y) - 1) : y, m = yy + "-" + pad2(mi + 1); return { from: m + "-01", to: m + "-31", label: "em " + monthLabel(m).toLowerCase() }; }
+  return { from: cur + "-01", to: cur + "-31", label: "em " + monthLabel(cur).toLowerCase() };
+}
+function voiceQuery(txt) {
+  const s = normTxt(txt), per = qPeriod(s), inn = /\b(recebi|recebido|ganhei|receita|receitas|entrou)\b/.test(s), type = inn ? "in" : "out";
+  const toks = wordsOf(txt).filter(w => w.length > 1 && !Q_STOP.has(w) && !MESES.includes(w));
+  const groups = toks.map(w => { const g = SYN.find(l => l.includes(w)); return g || [w]; });
+  const hay = t => normTxt((t.desc || "") + " " + (t.cat || ""));
+  const hit = t => groups.every(g => g.some(w => hay(t).includes(w)));
+  const all = store.tx.filter(t => !t.ex && t.type === type && t.date >= per.from && t.date <= per.to && hit(t));
+  const real = all.filter(t => !t.planned), plan = all.filter(t => t.planned);
+  const cash = real.filter(t => !t.card), card = real.filter(t => t.card);
+  const invs = [...new Set(card.map(t => (cardById(t.card) ? cardById(t.card).name + " " + invLabel(t.inv) : "")).filter(Boolean))];
+  return { type, per, subject: toks.join(" "), total: sum(real, t => t.cents), cash: sum(cash, t => t.cents), nCash: cash.length, card: sum(card, t => t.cents), nCard: card.length, invs, plan: sum(plan, t => t.cents), nPlan: plan.length, items: real.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6) };
+}
+function vqAnswerHtml(a) {
+  const what = (a.type === "in" ? "Recebido" : "Gasto") + (a.subject ? " com " + esc(a.subject) : "") + " " + esc(a.per.label);
+  if (!a.total && !a.nPlan) return `<div class="vcard"><div><b>${what}</b></div><div>Não achei nenhum lançamento${a.subject ? " com “" + esc(a.subject) + "”" : ""} nesse período. Confira se a descrição ou a categoria tem essa palavra.</div><div class="acts"><button class="ghost" data-x="vcancel">Fechar</button></div></div>`;
+  const row = (k, v) => `<div class="vrow"><span>${k}</span><span>${v}</span></div>`;
+  return `<div class="vcard" style="border-color:var(--${a.type === "in" ? "in" : "out"})"><div><b>${what}</b></div>
+    ${row("Total", `<b class="num">${brl(a.total)}</b>`)}
+    ${a.nCash ? row("À vista (Pix, débito, dinheiro)", `${brl(a.cash)} · ${a.nCash} lançamento${a.nCash > 1 ? "s" : ""}`) : ""}
+    ${a.nCard ? row("No cartão", `${brl(a.card)} · ${a.nCard} lançamento${a.nCard > 1 ? "s" : ""}`) : ""}
+    ${a.invs.length ? `<div class="muted">Compras no cartão entram na fatura de ${esc(a.invs.join(", "))}, mas o gasto é contado pela data da compra.</div>` : ""}
+    ${a.nPlan ? `<div class="muted">Mais ${brl(a.plan)} ainda programado (a pagar), fora do total.</div>` : ""}
+    ${a.items.length ? `<div class="muted" style="margin-top:6px">${a.items.map(t => esc(fmtDate(t.date).slice(0, 5) + " · " + (t.desc || t.cat) + " · " + brl(t.cents) + (t.card ? " (cartão)" : ""))).join("<br>")}</div>` : ""}
+    <div class="acts"><button class="ghost" data-x="vcancel">Fechar</button></div></div>`;
+}
 function vqRender() {
   const el = $("vcard"); if (!el) return;
   if (vqUndo) { el.innerHTML = `<div class="vcard"><div>${esc(vqUndo.msg)}</div><div class="acts"><button class="ghost" data-x="vundo">Desfazer</button></div></div>`; return; }
   if (!vq) { el.innerHTML = ""; return; }
-  if (vq.listening) { el.innerHTML = `<div class="vcard"><div>Ouvindo… fale agora. Ex.: "gastei 45 reais no mercado no Pix".</div><div class="acts"><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`; return; }
+  if (vq.ans) { el.innerHTML = vqAnswerHtml(vq.ans); return; }
+  if (vq.listening) { el.innerHTML = `<div class="vcard"><div>Ouvindo… fale agora. Ex.: "gastei 45 reais no mercado no Pix" ou "quanto gastei de gasolina este mês?".</div><div class="acts"><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`; return; }
   const p = vq.p;
   if (!p.cents) { el.innerHTML = `<div class="vcard"><div>Não entendi o valor. <b>Qual foi o valor?</b></div><form id="vVal" class="inline" novalidate><input id="v-val" inputmode="decimal" placeholder="0,00" autocomplete="off"><button class="save" type="submit">OK</button></form><div class="acts"><button class="ghost" data-x="vcancel">Cancelar</button></div></div>`; setTimeout(() => $("v-val") && $("v-val").focus(), 50); return; }
   const c = p.card && cardById(p.card), row = (k, v) => `<div class="vrow"><span>${k}</span><span>${v}</span></div>`;
@@ -2230,6 +2275,7 @@ function vqStart() {
   } catch (_) { vq = null; vqRender(); }
 }
 function vqGot(txt) {
+  if (isQuery(txt)) { vq = { ans: voiceQuery(txt) }; vqRender(); return; }
   const a = voiceAll(txt);
   vq = { p: { type: a.type, cents: parseMoney(a.val || ""), desc: a.desc, cat: a.cat, date: a.date, pay: a.pay, card: a.card, cardName: a.cardName, needCard: !!a.needCard, par: a.par, acc: a.acc, accName: a.accName } };
   vqRender();
