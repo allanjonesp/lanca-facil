@@ -1,4 +1,4 @@
-const APP_VER = "18";
+const APP_VER = "19";
 /* Lança Fácil: código do app. Fica em arquivo separado para a política de segurança (CSP) bloquear script injetado. */
 /* contra clickjacking: o app não deve rodar dentro de outra página */
 if (window.top !== window.self) { try { window.top.location = window.self.location.href; } catch (_) {} document.documentElement.innerHTML = ""; throw new Error("app bloqueado dentro de moldura"); }
@@ -58,7 +58,7 @@ function sanitizeStore(st) {
   arr("accounts").forEach(a => { a.opening = Number.isFinite(a.opening) ? Math.round(a.opening) : 0; });
   arr("cards").forEach(c => { c.acc = sid(c.acc); c.close = Math.min(31, Math.max(1, Math.round(Number(c.close)) || 1)); c.due = Math.min(31, Math.max(1, Math.round(Number(c.due)) || 1)); });
   arr("bills").forEach(b => { b.card = sid(b.card); if (!okMonth(b.inv)) b.inv = ""; if (b.pays !== undefined) b.pays = (Array.isArray(b.pays) ? b.pays : []).filter(q => q && typeof q === "object" && okDate(q.date)).map(q => ({ ...q, id: sid(q.id), cents: Number.isFinite(q.cents) ? Math.round(q.cents) : 0, acc: sid(q.acc) })); });
-  arr("recurring").forEach(r => { r.acc = sid(r.acc); if (r.card) r.card = sid(r.card); r.cents = Number.isFinite(r.cents) ? Math.round(r.cents) : 0; r.day = Math.min(31, Math.max(1, Math.round(Number(r.day)) || 1)); if (!okMonth(r.start)) r.start = today().slice(0, 7); r.type = r.type === "in" ? "in" : "out"; });
+  arr("recurring").forEach(r => { r.acc = sid(r.acc); if (r.card) r.card = sid(r.card); r.cents = Number.isFinite(r.cents) ? Math.round(r.cents) : 0; r.day = Math.min(31, Math.max(1, Math.round(Number(r.day)) || 1)); if (!okMonth(r.start)) r.start = today().slice(0, 7); r.type = r.type === "in" ? "in" : "out"; if (r.pay !== undefined && !payOf(r.pay)) delete r.pay; });
   arr("caixinhas").forEach(c => { if (c.aporte && typeof c.aporte !== "object") delete c.aporte; });
   arr("cxmov").forEach(m => { m.cx = sid(m.cx); m.acc = sid(m.acc); m.cents = Number.isFinite(m.cents) ? Math.round(m.cents) : 0; });
   st.tx = (Array.isArray(st.tx) ? st.tx : []).filter(t => t && typeof t === "object" && okDate(t.date));
@@ -67,12 +67,18 @@ function sanitizeStore(st) {
     if (t.acc) t.acc = sid(t.acc); if (t.recId) t.recId = sid(t.recId); if (t.grp) t.grp = sid(t.grp); if (t.pg) t.pg = sid(t.pg);
     if (t.card) { t.card = sid(t.card); if (!okMonth(t.inv)) { delete t.card; delete t.inv; } }
     if (t.parc && typeof t.parc === "object") t.parc.grp = sid(t.parc.grp); else delete t.parc;
+    if (t.pay !== undefined && !payOf(t.pay)) delete t.pay;
   });
 }
 function norm() { sanitizeStore(store); store.prefs = store.prefs || { goals: [], onboarded: false }; store.budgets = store.budgets || {}; store.recurring = store.recurring || []; store.lastBackup = store.lastBackup || 0; store.reserve = store.reserve || 0; store.ai = store.ai || { url: "", code: "" };
   store.cards = store.cards || []; store.bills = store.bills || []; store.cats = store.cats || {}; store.cats.out = store.cats.out || []; store.cats.in = store.cats.in || [];
   store.caixinhas = store.caixinhas || []; store.cxmov = store.cxmov || []; store.reflex = store.reflex || []; store.roundup = store.roundup || { on: false, step: 100, cx: "" };
   if (!Array.isArray(store.accounts) || !store.accounts.length) store.accounts = [{ id: "main", name: "Conta principal", type: ACC_TYPES[0], opening: 0 }]; }
+/* forma de pagamento das despesas fora do cartão de crédito (o cartão já é identificado por t.card) */
+const PAY_WAYS = ["Pix", "Débito", "Dinheiro", "Boleto", "Transferência"];
+const payOf = v => PAY_WAYS.includes(v) ? v : "";
+const payFromText = s => /\bpix\b/i.test(s) ? "Pix" : /boleto/i.test(s) ? "Boleto" : /d[eé]bito/i.test(s) ? "Débito" : "";
+const payOptions = sel => `<option value="">Não informar</option>` + PAY_WAYS.map(k => `<option${k === sel ? " selected" : ""}>${k}</option>`).join("");
 const daysIn = (y, m) => new Date(y, m, 0).getDate();
 const monthDiff = (a, b) => { const [ya, ma] = a.split("-").map(Number), [yb, mb] = b.split("-").map(Number); return (yb - ya) * 12 + (mb - ma); };
 function applyRecurring() {
@@ -83,7 +89,7 @@ function applyRecurring() {
       const [y, mm] = m.split("-").map(Number), d = Math.min(r.day, daysIn(y, mm));
       const date = `${m}-${String(d).padStart(2, "0")}`;
       if ((r.plan || date <= now) && !(r.skip || []).includes(m) && !store.tx.some(t => t.recId === r.id && t.date.startsWith(m))) {
-        const nt = { id: uid(), date, type: r.type, cat: r.cat, desc: r.desc, cents: r.cents, fixed: r.fixed, recId: r.id, acc: r.acc, planned: !!r.plan }; const rc = r.card && cardById(r.card); if (rc) { nt.card = rc.id; nt.inv = invOf(rc, date); nt.planned = false; } store.tx.push(nt); changed = true;
+        const nt = { id: uid(), date, type: r.type, cat: r.cat, desc: r.desc, cents: r.cents, fixed: r.fixed, recId: r.id, acc: r.acc, planned: !!r.plan }; if (r.pay && !r.card) nt.pay = r.pay; const rc = r.card && cardById(r.card); if (rc) { nt.card = rc.id; nt.inv = invOf(rc, date); nt.planned = false; } store.tx.push(nt); changed = true;
       }
       m = shift(m, 1);
     }
@@ -832,7 +838,7 @@ function famAdjust(t, delta) {
   if (!t.pg || !delta) return;
   const op = store.tx.find(x => x.pg === t.pg && x.planned && x.id !== t.id);
   if (op) { op.cents += delta; op.upd = Date.now(); if (op.cents <= 0) { (store.del = store.del || []).push(op.id); store.tx = store.tx.filter(x => x.id !== op.id); } }
-  else if (delta > 0) store.tx.push({ id: uid(), date: t.due || t.date, type: t.type, cat: t.cat, desc: t.desc, cents: delta, fixed: t.fixed, acc: t.acc, planned: true, pg: t.pg, total: t.total, upd: Date.now() });
+  else if (delta > 0) store.tx.push({ id: uid(), date: t.due || t.date, type: t.type, cat: t.cat, desc: t.desc, cents: delta, fixed: t.fixed, acc: t.acc, planned: true, pg: t.pg, total: t.total, upd: Date.now(), ...(t.pay ? { pay: t.pay } : {}) });
 }
 function invoices() {
   const g = new Map(), key = (c, i) => c + "|" + i;
@@ -962,6 +968,30 @@ function evol() {
   return `<section class="card"><h2>Evolução mês a mês</h2><div class="chart"><svg viewBox="-8 0 328 128" role="img" aria-label="Receitas e despesas dos últimos 6 meses">${grid}${bars}</svg></div>
     <div class="key"><span><i style="background:var(--in)"></i>Receitas</span><span><i style="background:var(--out)"></i>Despesas</span></div>
     ${avg ? `<div class="muted">Média de despesas nos meses com lançamentos: ${brl(avg)}.</div>` : ""}</section>`;
+}
+/* quanto da renda do mês já tem destino: despesas pagas, programadas e as que ainda vão se repetir */
+function committedCard() {
+  const f = monthFc(ym), c = calc(ym); if (!f.inc && !f.out) return "";
+  const repFix = sum(store.recurring.filter(r => !r.plan && r.type === "out" && r.fixed && r.start <= ym && ym >= today().slice(0, 7) && !(r.skip || []).includes(ym)
+    && !(ym === today().slice(0, 7) && ym + "-" + pad2(Math.min(r.day, daysIn(Number(ym.slice(0, 4)), Number(ym.slice(5))))) <= today())
+    && !store.tx.some(t => t.recId === r.id && t.date.startsWith(ym))), r => r.cents);
+  const fix = Math.min(f.out, c.fixed + sum(c.planned.filter(t => t.type === "out" && t.fixed), t => t.cents) + repFix), vari = f.out - fix, free = f.inc - f.out;
+  const base = Math.max(f.inc, f.out, 1), seg = (v, col) => v > 0 ? `<i style="width:${v / base * 100}%;background:${col};border-radius:0;box-shadow:none"></i>` : "";
+  const row = (col, name, v) => `<li><i style="background:${col}"></i><span>${name}</span><b class="num">${brl(v)}${f.inc > 0 ? " · " + pct(v / f.inc) : ""}</b></li>`;
+  const head = f.inc > 0 ? `<div class="num ${f.out > f.inc ? "neg" : ""}" style="font-size:28px;font-weight:700">${pct(f.out / f.inc)}</div>` : `<div class="muted">Lance uma receita neste mês para ver o percentual.</div>`;
+  return `<section class="card"><h2>Renda já comprometida</h2>${head}
+    <div class="bar" style="height:10px;display:flex" role="img" aria-label="Divisão da renda entre despesas fixas, variáveis e o que sobra">${seg(fix, "var(--accent2)")}${seg(vari, "var(--accent)")}${f.inc > 0 ? seg(free, "var(--in)") : ""}</div>
+    <ul class="legend">${row("var(--accent2)", "Contas fixas", fix)}${row("var(--accent)", "Gastos variáveis", vari)}${f.inc > 0 ? (free >= 0 ? row("var(--in)", "Livre", free) : row("var(--out)", "Passou da renda", -free)) : ""}</ul>
+    ${f.pOut ? `<div class="muted">Inclui <b class="num">${brl(f.pOut)}</b> que ainda vai vencer ou está em aberto.</div>` : ""}</section>`;
+}
+/* despesas do mês por forma de pagamento; a soma é igual ao total de despesas do mês */
+function payCard(c) {
+  const tot = {}, add = (k, v) => { tot[k] = (tot[k] || 0) + v; }, cardName = id => "Cartão " + ((cardById(id) || {}).name || "de crédito");
+  c.tx.filter(t => t.type === "out").forEach(t => add(t.card ? cardName(t.card) : payOf(t.pay) || "Não informada", t.cents));
+  c.adv.forEach(a => a.kind === "pay" ? add("Fatura paga antes", a.cents) : add("Cartão " + a.card, -a.cents));
+  const es = Object.entries(tot).filter(e => e[1] > 0).sort((a, b) => b[1] - a[1]); if (!es.length || !c.out) return "";
+  return `<section class="card"><h2>Como você pagou</h2>${es.map(([k, v]) => `<div class="cat"><div class="row"><span>${esc(k)}</span><b class="num">${brl(v)} · ${pct(v / c.out)}</b></div><div class="bar"><i style="width:${Math.min(100, Math.max(3, v / c.out * 100))}%"></i></div></div>`).join("")}
+    ${tot["Não informada"] ? `<div class="muted">Para informar a forma, toque no lançamento em Lançar e escolha Editar.</div>` : ""}</section>`;
 }
 function accountsCard() {
   const rows = accBalances(ym); if (!rows.length) return "";
@@ -1180,6 +1210,7 @@ function viewResumo(c, prev, rate) {
     if (down && down[1] < 0) cmp += line(down, "Mais caiu:");
   }
   return `${openCard()}${alertCenter()}${alerts.length ? `<section class="card"><h2>Pontos de atenção</h2>${alerts.map(a => `<div class="alert ${a[0]}">${esc(a[1])}</div>`).join("")}</section>` : ""}
+    ${committedCard()}
     ${accountsCard()}
     ${forecastCard()}
     ${cardsCard()}
@@ -1191,7 +1222,7 @@ function viewResumo(c, prev, rate) {
       ${c.inc > 0 && top.length ? `<div class="muted">Percentual sobre a renda do mês.</div>` : ""}
       ${cmp ? `<div class="cmp">${cmp}</div>` : ""}
     </section>
-    ${donut(c)}${evol()}`;
+    ${donut(c)}${payCard(c)}${evol()}`;
 }
 
 function viewDicas(c, prev) {
@@ -1230,7 +1261,7 @@ let rowX = "";
 function itemRow(t) {
   const late = t.planned && t.date < today();
   const multi = store.accounts.length > 1, open = rowX === t.id;
-  const tags = `${t.card && cardById(t.card) ? `<span class="tag cc">cartão ${esc(cardById(t.card).name)} · fatura ${invLabel(t.inv)}</span>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${t.pg ? (() => { const f = famOf(t); return `<span class="tag">${t.planned ? `parcial: ${brl(f.paid)} pagos de ${brl(f.total)}` : f.rest ? `parte de ${brl(f.total)} · falta ${brl(f.rest)}` : `parte de ${brl(f.total)}, quitado`}</span>`; })() : ""}${late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : ""}${(() => { const z = stOf(t, today()); return z && z.k !== "late" ? `<span class="tag st-${z.k}">${z.txt}</span>` : ""; })()}${t.ex ? `<span class="tag">exemplo</span>` : ""}`;
+  const tags = `${t.card && cardById(t.card) ? `<span class="tag cc">cartão ${esc(cardById(t.card).name)} · fatura ${invLabel(t.inv)}</span>` : ""}${t.recId ? `<span class="tag">recorrente</span>` : ""}${t.pay && !t.card ? `<span class="tag">${esc(t.pay)}</span>` : ""}${t.pg ? (() => { const f = famOf(t); return `<span class="tag">${t.planned ? `parcial: ${brl(f.paid)} pagos de ${brl(f.total)}` : f.rest ? `parte de ${brl(f.total)} · falta ${brl(f.rest)}` : `parte de ${brl(f.total)}, quitado`}</span>`; })() : ""}${late ? `<span class="tag" style="color:var(--out);border-color:var(--out)">vencida</span>` : ""}${(() => { const z = stOf(t, today()); return z && z.k !== "late" ? `<span class="tag st-${z.k}">${z.txt}</span>` : ""; })()}${t.ex ? `<span class="tag">exemplo</span>` : ""}`;
   const sk = (stOf(t, today()) || {}).k;
   return `<div class="item${sk ? " sb-" + (sk === "late" ? "late" : sk) : ""}">
       <button class="rowbtn" data-rx="${t.id}" aria-expanded="${open}" aria-label="Opções do lançamento"><div class="d">${esc(t.desc || t.cat)}</div>
@@ -1411,6 +1442,7 @@ function openSheet(type, pre = {}, editId = null) {
     <div class="muted" id="parinfo" style="display:none"></div>
     <label>Descrição<input id="f-desc" placeholder="${isOut ? "Ex.: Mercado, Aluguel" : "Ex.: Salário, Venda"}" autocomplete="off" value="${esc(pre.desc || "")}"></label>
     ${isOut ? `<div><div class="muted" style="margin-bottom:4px">Como foi pago</div><div class="seg"><button type="button" id="b-cash" aria-pressed="${!useCard}">À vista (Pix, débito, dinheiro)</button><button type="button" id="b-cred" aria-pressed="${useCard}">Cartão de crédito</button></div></div>
+    <label id="paybox">Forma de pagamento<select id="f-pay">${payOptions(payOf(pre.pay))}</select></label>
     <div id="cardbox" style="display:none;flex-direction:column;gap:12px">
       <label>Cartão<select id="f-card">${cardOpts(cardSel)}</select></label>
       <div id="newcard" style="display:none;flex-direction:column;gap:10px"><label>Nome do cartão<input id="nc-name" maxlength="24" placeholder="Ex.: Nubank, Itaú Visa" autocomplete="off"></label>
@@ -1446,7 +1478,7 @@ function openSheet(type, pre = {}, editId = null) {
   };
   const curCard = () => { const v = $("f-card").value; if (v === "__new") { const c = Number($("nc-close").value), d = Number($("nc-due").value); return (c >= 1 && c <= 31 && d >= 1 && d <= 31) ? { id: "__new", close: Math.floor(c), due: Math.floor(d) } : null; } return cardById(v) || null; };
   const refresh = () => {
-    sh("cardbox", isOut && useCard, "flex"); sh("plannedbox", !useCard); sh("parlbl", !ed);
+    sh("cardbox", isOut && useCard, "flex"); sh("paybox", !useCard); sh("plannedbox", !useCard); sh("parlbl", !ed);
     pr("b-cash", !useCard); pr("b-cred", useCard);
     const lab = $("acclabt"); if (lab) lab.textContent = isOut ? (useCard ? "Conta (onde a despesa é classificada e de onde a fatura é paga)" : "Sai da conta") : "Entra na conta";
     const pi = $("parinfo"); if (pi) pi.style.display = "none";
@@ -1537,24 +1569,30 @@ function openSheet(type, pre = {}, editId = null) {
     };
     const base = { type, cat, desc: $("f-desc").value.trim(), cents, fixed: isOut ? fixed : false, acc: accId, planned: useCard ? false : planned };
     if (useCard) base.card = cardId;
+    const pay = isOut && !useCard ? payOf($("f-pay").value) : "";
+    if (pay) base.pay = pay;
     store.lastAcc = accId; if (useCard) store.lastCard = cardId;
     if (ed) {
       const oldMonth = ed.date.slice(0, 7), oldCents = ed.cents, inFam = !!ed.pg && !ed.planned;
       Object.assign(ed, { cents, desc: base.desc, cat, date, acc: accId, fixed: base.fixed, planned: inFam ? false : base.planned, upd: ts });
+      if (pay) ed.pay = pay; else delete ed.pay;
       if (inFam) famAdjust(ed, oldCents - cents);
       if (useCard) { ed.card = cardId; ed.inv = invOf(card, date); touchBill(ed.inv, true); } else { delete ed.card; delete ed.inv; }
       if (recT && date.slice(0, 7) !== oldMonth) (recT.skip = recT.skip || []).push(oldMonth);
       if (recT && recAll) {
         Object.assign(recT, { cents, desc: base.desc, cat, acc: accId, fixed: base.fixed, day: Number(date.slice(8)), upd: ts });
         if (useCard) recT.card = cardId; else delete recT.card;
+        if (pay) recT.pay = pay; else delete recT.pay;
         store.tx.filter(x => x.recId === recT.id && x.id !== ed.id && x.date > date).forEach(x => {
           const [yy, mm] = x.date.split("-").map(Number); Object.assign(x, { cents, desc: base.desc, cat, acc: accId, fixed: base.fixed, date: x.date.slice(0, 8) + pad2(Math.min(recT.day, daysIn(yy, mm))), upd: ts });
           if (useCard) { x.card = cardId; x.inv = invOf(card, x.date); } else { delete x.card; delete x.inv; }
+          if (pay) x.pay = pay; else delete x.pay;
         });
       }
       if (sibAll) sibs.forEach(x => {
         Object.assign(x, { cents, cat, acc: accId, fixed: base.fixed, desc: (descBase(base.desc) || cat) + ` (${x.parc.k}/${x.parc.n})`, upd: ts });
         if (useCard) { x.card = cardId; x.inv = invOf(card, x.date); touchBill(x.inv, false); } else { delete x.card; delete x.inv; }
+        if (pay) x.pay = pay; else delete x.pay;
       });
       flash = "Lançamento atualizado.";
     } else if (repeat) {
@@ -1591,6 +1629,7 @@ function openBaixa(id, cents) {
     <div class="seg"><button type="button" id="x-full" aria-pressed="true">${inn ? "Recebi tudo" : "Paguei tudo"}</button><button type="button" id="x-part" aria-pressed="false">${inn ? "Recebimento parcial" : "Pagamento parcial"}</button></div>
     <label>Valor ${inn ? "recebido" : "pago"} (R$)<input class="amount" id="x-val" inputmode="decimal" value="${(v0 / 100).toFixed(2).replace(".", ",")}"></label><div class="info" id="x-hint" style="display:none"></div>
     <div class="two"><label>Data<input type="date" id="x-date" value="${today()}"></label><label>${t.type === "in" ? "Entrou na conta" : "Saiu da conta"}<select id="x-acc">${accOptions(accOf(t))}</select></label></div>
+    ${inn || t.card ? "" : `<label>Forma de pagamento<select id="x-pay">${payOptions(payOf(t.pay))}</select></label>`}
     <div class="err" id="err"></div><button class="save" type="submit">Confirmar baixa</button><button class="ghost" type="button" id="cancel">Cancelar</button></form></div>`;
   $("cancel").onclick = () => { $("modal").innerHTML = ""; };
   $("scrim").addEventListener("click", e => { if (e.target.id === "scrim") $("cancel").click(); });
@@ -1789,12 +1828,12 @@ function docFinish(d, msg) {
   const miss = []; if (!d.cents) miss.push("o valor"); if (!d.desc) miss.push("o favorecido");
   const calc = d.how === "pagar" ? ` Usei o “valor a pagar” do documento${d.disc ? ` (já com desconto de ${brl(d.disc)})` : ""}.` : d.how === "desc" ? ` Subtotal ${brl(d.sub)} menos desconto de ${brl(d.disc)}: ${brl(d.cents)}. Confira.` : "";
   const note = msg + calc + (miss.length ? ` Não achei ${miss.join(" e ")}: preencha à mão.` : "") + (d.planned ? " O documento parece ainda não pago, então ficou como previsão na data de vencimento." : "") + (d.pay ? ` Forma de pagamento: ${d.pay}.` : "");
-  openSheet(d.type, { val: d.cents ? (d.cents / 100).toFixed(2).replace(".", ",") : "", desc: d.desc, cat: d.cat, date: d.date, credit: d.type === "out" && d.pay === "Crédito", par: d.par, planned: d.planned, note });
+  openSheet(d.type, { val: d.cents ? (d.cents / 100).toFixed(2).replace(".", ",") : "", desc: d.desc, cat: d.cat, date: d.date, credit: d.type === "out" && d.pay === "Crédito", par: d.par, planned: d.planned, pay: d.pay, note });
 }
 
 /* ----- cartões: resumo, faturas, cadastros ----- */
 let expInv = "", billCtx = null;
-const editPre = t => ({ val: (t.cents / 100).toFixed(2).replace(".", ","), desc: t.desc || "", cat: t.cat, date: t.date, acc: accOf(t), fixed: !!t.fixed, planned: !!t.planned, card: t.card || "" });
+const editPre = t => ({ val: (t.cents / 100).toFixed(2).replace(".", ","), desc: t.desc || "", cat: t.cat, date: t.date, acc: accOf(t), fixed: !!t.fixed, planned: !!t.planned, card: t.card || "", pay: t.pay || "" });
 const descBase = x => (x || "").replace(/\s*\(\d+\/\d+\)\s*$/, "");
 function cardsCard() {
   if (!store.cards.length) return "";
@@ -1993,13 +2032,14 @@ document.addEventListener("submit", async e => {
   } else if (id === "baixa") {
     const t = store.tx.find(x => x.id === baixaId), v = parseMoney($("x-val").value), d = $("x-date").value;
     if (!t || !v || !d) { $("err").textContent = "Informe o valor e a data."; return; }
-    const acc = $("x-acc").value, now = Date.now();
+    const acc = $("x-acc").value, now = Date.now(), pay = $("x-pay") ? payOf($("x-pay").value) : payOf(t.pay);
     if (baixaMode === "part" && v < t.cents) {
       const pg = t.pg || (t.pg = t.id); t.total = t.total || t.cents;
-      store.tx.push({ id: uid(), date: d, due: t.date, type: t.type, cat: t.cat, desc: t.desc, cents: v, fixed: t.fixed, acc, planned: false, pg, total: t.total, upd: now });
+      store.tx.push({ id: uid(), date: d, due: t.date, type: t.type, cat: t.cat, desc: t.desc, cents: v, fixed: t.fixed, acc, planned: false, pg, total: t.total, upd: now, ...(pay ? { pay } : {}) });
       t.cents -= v; t.upd = now; store.lastAcc = acc;
       save(); ym = d.slice(0, 7); $("modal").innerHTML = ""; flash = `${t.type === "in" ? "Recebimento" : "Pagamento"} parcial de ${brl(v)} registrado e já conta no saldo. Ainda falta ${brl(t.cents)}.`; render();
     } else {
+      if (pay) t.pay = pay; else delete t.pay;
       t.due = t.date; t.upd = now; t.date = d; t.cents = v; t.acc = acc; t.planned = false; store.lastAcc = t.acc;
       save(); ym = d.slice(0, 7); $("modal").innerHTML = ""; flash = "Baixa registrada. O valor já conta no saldo."; render();
     }
@@ -2191,6 +2231,7 @@ function addPurchase(p) {
   for (let k = 0; k < par; k++) {
     const dt = addMonths(p.date, k), nt = { id: uid(), date: dt, type: p.type, cat: p.cat, desc: p.desc, cents: each + (k === 0 ? extra : 0), fixed: false, acc: p.acc, planned: false, upd: ts };
     if (par > 1) { nt.desc = `${d0} (${k + 1}/${par})`; nt.parc = { n: par, k: k + 1, grp }; }
+    if (!card && p.type === "out" && payOf(p.pay)) nt.pay = p.pay;
     if (card) { nt.card = card.id; nt.inv = invOf(card, dt); if (!billRec(card.id, nt.inv)) ensureBill(card.id, nt.inv, { acc: p.acc, sched: true }); }
     store.tx.push(nt); ids.push(nt.id);
   }
@@ -2317,7 +2358,7 @@ function downloadText(name, txt, type) { const a = document.createElement("a"); 
 function exportAllJson() { const txt = JSON.stringify({ exportadoEm: new Date().toISOString(), email: user ? user.email || "" : "", dados: store }, null, 2); downloadText(`lancafacil-meus-dados-${today()}.json`, txt, "application/json"); }
 function exportCsv() {
   const q = v => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`, acc = id => (store.accounts.find(a => a.id === id) || {}).name || "";
-  const rows = [["data", "tipo", "categoria", "descricao", "valor", "conta", "cartao", "fatura", "fixa", "prevista"].join(";")].concat([...store.tx].sort((a, b) => a.date.localeCompare(b.date)).map(t => [t.date, t.type === "in" ? "receita" : "despesa", t.cat, t.desc, (t.cents / 100).toFixed(2).replace(".", ","), acc(t.acc), (cardById(t.card) || {}).name || "", t.inv || "", t.fixed ? "sim" : "nao", t.planned ? "sim" : "nao"].map(q).join(";")));
+  const rows = [["data", "tipo", "categoria", "descricao", "valor", "conta", "cartao", "fatura", "fixa", "prevista", "forma"].join(";")].concat([...store.tx].sort((a, b) => a.date.localeCompare(b.date)).map(t => [t.date, t.type === "in" ? "receita" : "despesa", t.cat, t.desc, (t.cents / 100).toFixed(2).replace(".", ","), acc(t.acc), (cardById(t.card) || {}).name || "", t.inv || "", t.fixed ? "sim" : "nao", t.planned ? "sim" : "nao", t.card ? "Cartão de crédito" : t.pay || ""].map(q).join(";")));
   downloadText(`lancafacil-lancamentos-${today()}.csv`, "﻿" + rows.join("\n"), "text/csv;charset=utf-8");
 }
 function lgpdCard() {
@@ -2470,7 +2511,7 @@ document.addEventListener("click", e => {
     const fresh = rows.filter(r => !exist.has([r.date, r.cents, r.type, r.desc.toLowerCase()].join("|")));
     if (store.example) { clearExample(); }
     const accId = imp.acc || store.lastAcc || store.accounts[0].id;
-    fresh.forEach(r => store.tx.push({ id: uid(), date: r.date, type: r.type, cat: r.cat, desc: r.desc, cents: r.cents, fixed: false, acc: accId }));
+    fresh.forEach(r => store.tx.push({ id: uid(), date: r.date, type: r.type, cat: r.cat, desc: r.desc, cents: r.cents, fixed: false, acc: accId, ...(r.type === "out" && payFromText(r.desc) ? { pay: payFromText(r.desc) } : {}) }));
     if (fresh.length) ym = fresh.map(r => r.date).sort().pop().slice(0, 7);
     flash = `${fresh.length} lançamentos importados (${rows.length - fresh.length} repetidos ignorados). Revise as categorias abaixo, é só tocar para trocar.`;
     imp = null; save(); tab = "lanc"; render();
